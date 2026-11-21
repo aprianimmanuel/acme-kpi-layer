@@ -1,0 +1,127 @@
+version: 2
+
+# KPI base: the only silver models gold KPIs may start from. Test accounts (D10)
+# are excluded from every one; every exclusion is listed in a *_excluded model.
+
+models:
+  - name: kpi_base_customers
+    description: One row per real person (canonical, non-test account). The base for every customer KPI.
+    columns:
+      - name: customer_id
+        description: Canonical customer id (primary key).
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: signup_ts
+        description: Sign-up time (UTC) of the canonical account.
+        data_tests: [not_null]
+      - name: signup_cohort_month
+        description: First day of the sign-up month; the retention cohort.
+        data_tests: [not_null]
+      - name: signup_channel
+        description: Acquisition channel of the canonical account.
+      - name: city
+        description: Home town.
+      - name: birth_year
+        description: Year of birth, nullable.
+      - name: first_partner_id
+        description: Partner where the account was opened, nullable.
+      - name: consent_marketing
+        description: Marketing consent on the canonical account.
+      - name: n_accounts
+        description: Accounts merged into this person (D06); 1 when there was no duplicate.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 1}
+
+  - name: kpi_base_customers_excluded
+    description: Accounts left out of kpi_base_customers, one row per (customer_id, reason).
+    columns:
+      - name: customer_id
+        description: Excluded account.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: canonical_customer_id
+        description: Canonical id of the account's group.
+      - name: reason_code
+        description: D06_DUPLICATE_ACCOUNT (merged into canonical) or D10_TEST_ACCOUNT.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [D06_DUPLICATE_ACCOUNT, D10_TEST_ACCOUNT]
+
+  - name: kpi_base_orders
+    description: The base for every order KPI. No duplicates (D01), no test-account orders (D10), no non-positive completed amounts (D04); guest orders (D03) kept with customer_id null.
+    columns:
+      - name: order_id
+        description: Order id (primary key).
+        data_tests: [unique, not_null]
+      - name: source_row_id
+        description: Export row kept for the order.
+      - name: customer_id
+        description: Canonical customer id (D06). Null only for guest orders.
+        data_tests:
+          - not_null:
+              config:
+                where: "not is_guest_order"
+          - relationships:
+              arguments: {to: ref('kpi_base_customers'), field: customer_id}
+      - name: source_customer_id
+        description: customer_id as exported on the order.
+      - name: partner_id
+        description: Partner.
+        data_tests: [not_null]
+      - name: order_ts
+        description: Order time in UTC.
+        data_tests: [not_null]
+      - name: order_date
+        description: UTC date of the order.
+        data_tests: [not_null]
+      - name: status
+        description: completed, refunded or cancelled.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [completed, refunded, cancelled]
+      - name: gross_amount
+        description: Order amount in USD. Strictly positive for completed orders.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+              config:
+                where: "status = 'completed'"
+      - name: channel
+        description: in_store or online.
+      - name: payment_method
+        description: Payment method.
+      - name: is_guest_order
+        description: No customer (D03). Exclude from customer KPIs.
+        data_tests: [not_null]
+      - name: is_missing_earn_entry
+        description: Completed order without an earn entry (D05). Kept for revenue; matters for points KPIs.
+        data_tests: [not_null]
+
+  - name: kpi_base_orders_excluded
+    description: Orders left out of kpi_base_orders, one row per (order_id, reason).
+    columns:
+      - name: order_id
+        description: Excluded order.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_orders'), field: order_id}
+      - name: customer_id
+        description: Customer on the order.
+      - name: status
+        description: Order status.
+      - name: reason_code
+        description: D10_TEST_ACCOUNT or D04_NONPOSITIVE_AMOUNT.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [D10_TEST_ACCOUNT, D04_NONPOSITIVE_AMOUNT]

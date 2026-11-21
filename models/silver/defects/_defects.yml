@@ -1,0 +1,77 @@
+version: 2
+
+# Defect reports: small models that make a defect visible where it is not a
+# per-row flag (D05 both directions, D06 mapping, D09 gap).
+
+models:
+  - name: customer_id_map
+    description: "D06: every customer_id with its canonical customer_id (lowest id sharing the normalised e-mail)."
+    columns:
+      - name: customer_id
+        description: Any account id (primary key).
+        data_tests: [unique, not_null]
+      - name: canonical_customer_id
+        description: The account id to roll activity up to.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: email_normalised
+        description: Trimmed, lower-cased e-mail shared by the group.
+      - name: is_duplicate_account
+        description: customer_id is not the canonical id.
+        data_tests: [not_null]
+      - name: n_accounts_in_group
+        description: Accounts sharing the canonical id (1 = no duplicate).
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 1}
+
+  - name: ledger_order_mismatches
+    description: "D05: the ledger-to-orders reconciliation, both directions, one row per mismatch."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "mismatch_type || ':' || record_key"
+    columns:
+      - name: mismatch_type
+        description: earn_without_order (ledger side) or completed_order_without_earn (orders side).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [earn_without_order, completed_order_without_earn]
+      - name: record_key
+        description: ledger_id for earn_without_order, order_id for completed_order_without_earn.
+        data_tests: [not_null]
+      - name: ledger_id
+        description: Ledger entry (ledger side only).
+      - name: order_id
+        description: Order id on the ledger entry, or the order missing its earn entry.
+      - name: customer_id
+        description: Account.
+      - name: points
+        description: Points on the orphan earn entry (ledger side only).
+
+  - name: gap_report
+    description: "D09: runs of consecutive UTC days on which a device sent no events, between the first and last day of data. One row per gap."
+    columns:
+      - name: gap_key
+        description: device|first_empty_day|last_empty_day (primary key).
+        data_tests: [unique, not_null]
+      - name: device
+        description: Device with no events.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [ios, android, web]
+      - name: gap_start_date
+        description: First day without events.
+        data_tests: [not_null]
+      - name: gap_end_date
+        description: Last day without events.
+        data_tests: [not_null]
+      - name: gap_days
+        description: Length of the gap in days.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 1}

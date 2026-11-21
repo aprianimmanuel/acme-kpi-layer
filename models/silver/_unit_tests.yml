@@ -1,0 +1,235 @@
+version: 2
+
+# dbt unit tests (mock rows in, expected rows out) for the tricky silver logic.
+# Each was written before its model and seen failing against a naive stub.
+# Run alone with: dbt test --select "test_type:unit"
+
+unit_tests:
+
+  # ---------------------------------------------------------------- D01 dedupe
+  - name: stg_orders_keeps_first_row_per_order_id
+    description: "D01: an order re-sent in a later batch (same order_id, new source_row_id) is kept once, from its lowest source_row_id."
+    model: stg_orders
+    given:
+      - input: ref('brz_orders')
+        rows:
+          - {source_row_id: 1, order_id: O1, customer_id: 10, partner_id: 1, order_ts: "2026-05-01T10:00:00Z", status: completed, gross_amount: "10.00", channel: in_store, payment_method: card}
+          - {source_row_id: 2, order_id: O2, customer_id: 11, partner_id: 1, order_ts: "2026-05-01T11:00:00Z", status: completed, gross_amount: "20.00", channel: online, payment_method: card}
+          - {source_row_id: 3, order_id: O1, customer_id: 10, partner_id: 1, order_ts: "2026-05-01T10:00:00Z", status: completed, gross_amount: "10.00", channel: in_store, payment_method: card}
+          - {source_row_id: 4, order_id: O1, customer_id: 10, partner_id: 1, order_ts: "2026-05-01T10:00:00Z", status: completed, gross_amount: "10.00", channel: in_store, payment_method: card}
+      - input: ref('brz_points_ledger')
+        rows: []
+    expect:
+      rows:
+        - {order_id: O1, source_row_id: 1, duplicate_rows_dropped: 2, gross_amount: 10.00}
+        - {order_id: O2, source_row_id: 2, duplicate_rows_dropped: 0, gross_amount: 20.00}
+
+  - name: quarantine_orders_holds_the_dropped_duplicates
+    description: "D01: every source row not kept in stg_orders lands in quarantine_orders with reason D01_DUPLICATE_ORDER_ROW and the source_row_id that was kept."
+    model: quarantine_orders
+    given:
+      - input: ref('brz_orders')
+        rows:
+          - {source_row_id: 1, order_id: O1}
+          - {source_row_id: 2, order_id: O2}
+          - {source_row_id: 3, order_id: O1}
+          - {source_row_id: 4, order_id: O1}
+      - input: ref('stg_orders')
+        rows:
+          - {source_row_id: 1, order_id: O1}
+          - {source_row_id: 2, order_id: O2}
+    expect:
+      rows:
+        - {source_row_id: 3, order_id: O1, reason_code: D01_DUPLICATE_ORDER_ROW, kept_source_row_id: 1}
+        - {source_row_id: 4, order_id: O1, reason_code: D01_DUPLICATE_ORDER_ROW, kept_source_row_id: 1}
+
+  # ---------------------------------------------------------------- D12 amounts
+  - name: stg_orders_parses_text_amounts
+    description: "D12: text amounts parse to decimals, including thousands separators; anything that is not a well-formed amount becomes null (and fails not_null) instead of a wrong number."
+    model: stg_orders
+    given:
+      - input: ref('brz_orders')
+        rows:
+          - {source_row_id: 1, order_id: A1, customer_id: 1, status: completed, gross_amount: "1,234.56"}
+          - {source_row_id: 2, order_id: A2, customer_id: 1, status: completed, gross_amount: "12,345,678.90"}
+          - {source_row_id: 3, order_id: A3, customer_id: 1, status: completed, gross_amount: "999.99"}
+          - {source_row_id: 4, order_id: A4, customer_id: 1, status: refunded,  gross_amount: "-15.20"}
+          - {source_row_id: 5, order_id: A5, customer_id: 1, status: completed, gross_amount: " 7.50 "}
+          - {source_row_id: 6, order_id: A6, customer_id: 1, status: completed, gross_amount: "1.234,56"}
+          - {source_row_id: 7, order_id: A7, customer_id: 1, status: completed, gross_amount: "12,34.00"}
+      - input: ref('brz_points_ledger')
+        rows: []
+    expect:
+      rows:
+        - {order_id: A1, gross_amount: 1234.56,     had_thousands_separator: true}
+        - {order_id: A2, gross_amount: 12345678.90, had_thousands_separator: true}
+        - {order_id: A3, gross_amount: 999.99,      had_thousands_separator: false}
+        - {order_id: A4, gross_amount: -15.20,      had_thousands_separator: false}
+        - {order_id: A5, gross_amount: 7.50,        had_thousands_separator: false}
+        - {order_id: A6, gross_amount: null,        had_thousands_separator: false}
+        - {order_id: A7, gross_amount: null,        had_thousands_separator: false}
+
+  - name: stg_orders_flags_guest_bad_amount_and_missing_earn
+    description: "D03 guest orders, D04 non-positive completed amounts and D05 completed orders without an earn entry are flagged, not dropped. A guest order has no account to earn on, so it is never a D05 mismatch."
+    model: stg_orders
+    given:
+      - input: ref('brz_orders')
+        rows:
+          - {source_row_id: 1, order_id: F1, customer_id: 1,    status: completed, gross_amount: "10.00"}
+          - {source_row_id: 2, order_id: F2, customer_id: null, status: completed, gross_amount: "10.00"}
+          - {source_row_id: 3, order_id: F3, customer_id: 1,    status: completed, gross_amount: "0.00"}
+          - {source_row_id: 4, order_id: F4, customer_id: 1,    status: completed, gross_amount: "-4.00"}
+          - {source_row_id: 5, order_id: F5, customer_id: 1,    status: completed, gross_amount: "8.00"}
+          - {source_row_id: 6, order_id: F6, customer_id: 1,    status: cancelled, gross_amount: "8.00"}
+      - input: ref('brz_points_ledger')
+        rows:
+          - {ledger_id: 1, customer_id: 1, order_id: F1, entry_type: earn, points: 50}
+          - {ledger_id: 2, customer_id: 1, order_id: F3, entry_type: earn, points: 0}
+          - {ledger_id: 3, customer_id: 1, order_id: F4, entry_type: earn, points: 0}
+          - {ledger_id: 4, customer_id: 1, order_id: F5, entry_type: redeem, points: -40}
+    expect:
+      rows:
+        - {order_id: F1, is_guest_order: false, is_nonpositive_completed_amount: false, is_missing_earn_entry: false}
+        - {order_id: F2, is_guest_order: true,  is_nonpositive_completed_amount: false, is_missing_earn_entry: false}
+        - {order_id: F3, is_guest_order: false, is_nonpositive_completed_amount: true,  is_missing_earn_entry: false}
+        - {order_id: F4, is_guest_order: false, is_nonpositive_completed_amount: true,  is_missing_earn_entry: false}
+        - {order_id: F5, is_guest_order: false, is_nonpositive_completed_amount: false, is_missing_earn_entry: true}
+        - {order_id: F6, is_guest_order: false, is_nonpositive_completed_amount: false, is_missing_earn_entry: false}
+
+  # ---------------------------------------------------------------- D06 emails
+  - name: stg_customers_normalises_email_and_picks_canonical_id
+    description: "D06: emails are compared lower-cased and trimmed; the lowest customer_id with that email is canonical. Null emails are never merged."
+    model: stg_customers
+    given:
+      - input: ref('brz_customers')
+        rows:
+          - {customer_id: 5,  email: "Ana.Lee@example.test",   signup_ts: "2026-05-01T10:00:00Z", is_test: false}
+          - {customer_id: 6,  email: "bo@example.test",        signup_ts: "2026-05-01T10:00:00Z", is_test: false}
+          - {customer_id: 7,  email: "ANA.LEE@example.test",   signup_ts: "2026-05-01T10:00:00Z", is_test: false}
+          - {customer_id: 8,  email: null,                     signup_ts: "2026-05-01T10:00:00Z", is_test: false}
+          - {customer_id: 9,  email: " ana.lee@example.test",  signup_ts: "2026-05-01T10:00:00Z", is_test: false}
+          - {customer_id: 10, email: null,                     signup_ts: "2026-05-01T10:00:00Z", is_test: false}
+    expect:
+      rows:
+        - {customer_id: 5,  email_normalised: ana.lee@example.test, canonical_customer_id: 5,  is_duplicate_account: false}
+        - {customer_id: 6,  email_normalised: bo@example.test,      canonical_customer_id: 6,  is_duplicate_account: false}
+        - {customer_id: 7,  email_normalised: ana.lee@example.test, canonical_customer_id: 5,  is_duplicate_account: true}
+        - {customer_id: 8,  email_normalised: null,                 canonical_customer_id: 8,  is_duplicate_account: false}
+        - {customer_id: 9,  email_normalised: ana.lee@example.test, canonical_customer_id: 5,  is_duplicate_account: true}
+        - {customer_id: 10, email_normalised: null,                 canonical_customer_id: 10, is_duplicate_account: false}
+
+  # ---------------------------------------------------------------- D07 timestamps
+  - name: stg_events_parses_all_formats_and_removes_local_shift
+    description: "D07: ISO UTC stays as is; the three offset-less local formats are parsed and moved back by source_local_offset_hours (7), which puts late-night events back on the right UTC day. Unknown text becomes null."
+    model: stg_events
+    overrides:
+      vars:
+        source_local_offset_hours: 7
+    given:
+      - input: ref('brz_events')
+        rows:
+          - {event_id: 1, customer_id: 1, event_ts: "2026-08-17T22:30:00Z", device: ios, session_id: S1, event_type: app_open, properties_json: "{}"}
+          - {event_id: 2, customer_id: 1, event_ts: "2026-08-18 05:30:00",  device: ios, session_id: S1, event_type: app_open, properties_json: "{}"}
+          - {event_id: 3, customer_id: 1, event_ts: "18/08/2026 05:30",     device: ios, session_id: S1, event_type: app_open, properties_json: "{}"}
+          - {event_id: 4, customer_id: 1, event_ts: "2026/08/18 05:30:15",  device: ios, session_id: S1, event_type: app_open, properties_json: "{}"}
+          - {event_id: 5, customer_id: 1, event_ts: "yesterday",            device: ios, session_id: S1, event_type: app_open, properties_json: "{}"}
+    expect:
+      rows:
+        - {event_id: 1, event_ts: "2026-08-17 22:30:00", event_date: "2026-08-17", event_ts_format: iso_utc,                 is_ts_shift_corrected: false}
+        - {event_id: 2, event_ts: "2026-08-17 22:30:00", event_date: "2026-08-17", event_ts_format: local_ymd_dash,          is_ts_shift_corrected: true}
+        - {event_id: 3, event_ts: "2026-08-17 22:30:00", event_date: "2026-08-17", event_ts_format: local_dmy_slash_minutes, is_ts_shift_corrected: true}
+        - {event_id: 4, event_ts: "2026-08-17 22:30:15", event_date: "2026-08-17", event_ts_format: local_ymd_slash,         is_ts_shift_corrected: true}
+        - {event_id: 5, event_ts: null,                  event_date: null,         event_ts_format: unparseable,             is_ts_shift_corrected: false}
+
+  - name: stg_customers_parses_local_signup_ts
+    description: "D07 on customers.signup_ts: same parser and shift as events."
+    model: stg_customers
+    given:
+      - input: ref('brz_customers')
+        rows:
+          - {customer_id: 1, email: a@example.test, signup_ts: "2026-06-01T02:00:00Z", is_test: false}
+          - {customer_id: 2, email: b@example.test, signup_ts: "01/06/2026 09:00",     is_test: false}
+    expect:
+      rows:
+        - {customer_id: 1, signup_ts: "2026-06-01 02:00:00", signup_ts_format: iso_utc,                 is_signup_ts_shift_corrected: false}
+        - {customer_id: 2, signup_ts: "2026-06-01 02:00:00", signup_ts_format: local_dmy_slash_minutes, is_signup_ts_shift_corrected: true}
+
+  # ---------------------------------------------------------------- D08 late arrival
+  - name: stg_events_flags_late_arrivals
+    description: "D08: an event more than late_arrival_threshold_minutes behind the latest event that arrived before it (event_id order) is flagged; the lag is a lower bound of how late it arrived."
+    model: stg_events
+    overrides:
+      vars:
+        late_arrival_threshold_minutes: 60
+    given:
+      - input: ref('brz_events')
+        rows:
+          - {event_id: 1, customer_id: 1, event_ts: "2026-08-01T10:00:00Z", device: ios, session_id: S1, event_type: app_open, properties_json: "{}"}
+          - {event_id: 2, customer_id: 1, event_ts: "2026-08-01T12:00:00Z", device: ios, session_id: S2, event_type: app_open, properties_json: "{}"}
+          - {event_id: 3, customer_id: 1, event_ts: "2026-08-01T11:59:00Z", device: ios, session_id: S2, event_type: app_open, properties_json: "{}"}
+          - {event_id: 4, customer_id: 1, event_ts: "2026-07-30T12:00:00Z", device: ios, session_id: S0, event_type: app_open, properties_json: "{}"}
+          - {event_id: 5, customer_id: 1, event_ts: "2026-08-01T12:05:00Z", device: ios, session_id: S2, event_type: app_open, properties_json: "{}"}
+    expect:
+      rows:
+        - {event_id: 1, is_late_arrival: false, arrival_lag_seconds_est: 0}
+        - {event_id: 2, is_late_arrival: false, arrival_lag_seconds_est: 0}
+        - {event_id: 3, is_late_arrival: false, arrival_lag_seconds_est: 60}
+        - {event_id: 4, is_late_arrival: true,  arrival_lag_seconds_est: 172800}
+        - {event_id: 5, is_late_arrival: false, arrival_lag_seconds_est: 0}
+
+  # ---------------------------------------------------------------- D10 test accounts
+  - name: kpi_base_orders_excludes_test_accounts_and_bad_amounts
+    description: "D10: orders of test accounts never reach the KPI base; D04 non-positive completed orders neither. Guest orders (D03) stay, with no customer. Customer ids are mapped to the canonical id (D06)."
+    model: kpi_base_orders
+    given:
+      - input: ref('stg_orders')
+        rows:
+          - {order_id: K1, customer_id: 1,    status: completed, gross_amount: 10.00, is_guest_order: false, is_nonpositive_completed_amount: false}
+          - {order_id: K2, customer_id: 2,    status: completed, gross_amount: 10.00, is_guest_order: false, is_nonpositive_completed_amount: false}
+          - {order_id: K3, customer_id: null, status: completed, gross_amount: 10.00, is_guest_order: true,  is_nonpositive_completed_amount: false}
+          - {order_id: K4, customer_id: 1,    status: completed, gross_amount: 0.00,  is_guest_order: false, is_nonpositive_completed_amount: true}
+          - {order_id: K5, customer_id: 3,    status: refunded,  gross_amount: 12.00, is_guest_order: false, is_nonpositive_completed_amount: false}
+      - input: ref('stg_customers')
+        rows:
+          - {customer_id: 1, canonical_customer_id: 1, is_test: false}
+          - {customer_id: 2, canonical_customer_id: 2, is_test: true}
+          - {customer_id: 3, canonical_customer_id: 1, is_test: false}
+    expect:
+      rows:
+        - {order_id: K1, customer_id: 1,    source_customer_id: 1}
+        - {order_id: K3, customer_id: null, source_customer_id: null}
+        - {order_id: K5, customer_id: 1,    source_customer_id: 3}
+
+  - name: kpi_base_orders_excluded_gives_a_reason_per_row
+    description: "D10/D04: every order left out of kpi_base_orders is listed with a reason code."
+    model: kpi_base_orders_excluded
+    given:
+      - input: ref('stg_orders')
+        rows:
+          - {order_id: K1, customer_id: 1, status: completed, is_nonpositive_completed_amount: false}
+          - {order_id: K2, customer_id: 2, status: completed, is_nonpositive_completed_amount: false}
+          - {order_id: K4, customer_id: 1, status: completed, is_nonpositive_completed_amount: true}
+          - {order_id: K6, customer_id: 2, status: completed, is_nonpositive_completed_amount: true}
+      - input: ref('stg_customers')
+        rows:
+          - {customer_id: 1, is_test: false}
+          - {customer_id: 2, is_test: true}
+    expect:
+      rows:
+        - {order_id: K2, reason_code: D10_TEST_ACCOUNT}
+        - {order_id: K4, reason_code: D04_NONPOSITIVE_AMOUNT}
+        - {order_id: K6, reason_code: D04_NONPOSITIVE_AMOUNT}
+        - {order_id: K6, reason_code: D10_TEST_ACCOUNT}
+
+  - name: kpi_base_customers_excludes_test_and_duplicate_accounts
+    description: "D10 and D06: the KPI customer base has one row per canonical, non-test customer, with the number of accounts merged into it."
+    model: kpi_base_customers
+    given:
+      - input: ref('stg_customers')
+        rows:
+          - {customer_id: 1, canonical_customer_id: 1, is_duplicate_account: false, is_test: false, signup_ts: "2026-06-03 08:00:00", signup_channel: organic}
+          - {customer_id: 2, canonical_customer_id: 2, is_duplicate_account: false, is_test: true,  signup_ts: "2026-06-03 08:00:00", signup_channel: organic}
+          - {customer_id: 3, canonical_customer_id: 1, is_duplicate_account: true,  is_test: false, signup_ts: "2026-07-03 08:00:00", signup_channel: organic}
+    expect:
+      rows:
+        - {customer_id: 1, signup_cohort_month: "2026-06-01", n_accounts: 2}

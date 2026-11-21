@@ -1,0 +1,466 @@
+version: 2
+
+# Silver staging: one model per bronze table, typed and cleaned. Rows that are not
+# valid records go to quarantine_*; valid rows with a known problem stay, with a
+# boolean flag. All timestamps are naive TIMESTAMP in UTC. Defect ids (Dxx) refer
+# to docs/defect-handling.md.
+
+models:
+  - name: stg_customers
+    description: One row per account, all accounts kept. Duplicate accounts (D06) carry their canonical id; test accounts (D10) carry is_test; signup_ts is parsed and shift-corrected (D07).
+    columns:
+      - name: customer_id
+        description: Account id from the source (primary key).
+        data_tests: [unique, not_null]
+      - name: signup_ts
+        description: Sign-up time in UTC. Local-time source values (D07) have been moved back by source_local_offset_hours.
+        data_tests: [not_null]
+      - name: signup_ts_as_written
+        description: The parsed source value before any shift (local time for local shapes). For audit.
+      - name: signup_ts_raw
+        description: Source text, unchanged.
+      - name: signup_ts_format
+        description: "Shape of the source text: iso_utc, local_ymd_dash, local_ymd_slash or local_dmy_slash_minutes (D07). 'unparseable' would fail the test."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [iso_utc, local_ymd_dash, local_ymd_slash, local_dmy_slash_minutes]
+      - name: is_signup_ts_shift_corrected
+        description: True when signup_ts was written in local time and shifted to UTC (D07).
+        data_tests: [not_null]
+      - name: email_raw
+        description: Source e-mail, unchanged (may differ in case or spacing between duplicates).
+      - name: email_normalised
+        description: Trimmed, lower-cased e-mail; the D06 comparison key.
+        data_tests: [not_null]
+      - name: full_name
+        description: Invented full name.
+      - name: birth_year
+        description: Year of birth, nullable.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 1900, max_value: 2026}
+      - name: city
+        description: Invented home town.
+      - name: signup_channel
+        description: Acquisition channel.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [organic, referral, paid_social, partner_app, email]
+      - name: first_partner_id
+        description: Partner where the account was opened, nullable.
+        data_tests:
+          - relationships:
+              arguments: {to: ref('stg_partners'), field: partner_id}
+      - name: consent_marketing
+        description: Opted into marketing messages.
+        data_tests: [not_null]
+      - name: is_test
+        description: Internal test account (D10). Excluded from every kpi_base_* model.
+        data_tests: [not_null]
+      - name: canonical_customer_id
+        description: Lowest customer_id sharing this email_normalised (D06). Equals customer_id for accounts without a duplicate or without an e-mail.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: is_duplicate_account
+        description: True when this account is a duplicate of a lower customer_id (D06).
+        data_tests: [not_null]
+
+  - name: stg_partners
+    description: One row per partner brand (fictional names). Typed only.
+    columns:
+      - name: partner_id
+        description: Partner id (primary key).
+        data_tests: [unique, not_null]
+      - name: partner_name
+        description: Fictional brand name.
+        data_tests: [not_null]
+      - name: category
+        description: Partner category.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [cafe, grocery, fashion, electronics, pharmacy]
+      - name: city
+        description: Fictional town.
+      - name: joined_date
+        description: Date the partner joined the programme.
+        data_tests: [not_null]
+      - name: earn_rate_pct
+        description: Points earned per 1 USD spent (points = round(gross_amount * earn_rate_pct)).
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: is_active
+        description: False when the partner has left the programme.
+
+  - name: stg_products
+    description: One row per product in a partner catalogue. Typed only.
+    columns:
+      - name: product_id
+        description: Product id (primary key).
+        data_tests: [unique, not_null]
+      - name: partner_id
+        description: Partner that sells the product.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_partners'), field: partner_id}
+      - name: product_name
+        description: Product name.
+      - name: category
+        description: Product category.
+      - name: list_price
+        description: List price in USD.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+      - name: unit_cost
+        description: Unit cost in USD.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0}
+
+  - name: stg_orders
+    description: One row per order_id. D01 duplicates removed (to quarantine_orders); D12 amounts parsed; D03, D04 and D05 flagged, not removed.
+    columns:
+      - name: order_id
+        description: Business order id (primary key after D01 dedupe).
+        data_tests: [unique, not_null]
+      - name: source_row_id
+        description: Export row kept for this order, the lowest one (D01).
+        data_tests: [unique, not_null]
+      - name: customer_id
+        description: Account on the order as exported; null for guest orders (D03). Not yet mapped to the canonical id; kpi_base_orders does that.
+        data_tests:
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: partner_id
+        description: Partner where the order was placed.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_partners'), field: partner_id}
+      - name: order_ts
+        description: Order time in UTC.
+        data_tests: [not_null]
+      - name: status
+        description: Order status.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [completed, refunded, cancelled]
+      - name: gross_amount_raw
+        description: Source amount text, unchanged.
+      - name: gross_amount
+        description: Order amount in USD, parsed from text (D12). Null would mean malformed text, which the not_null test rejects.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+              config:
+                where: "status = 'completed' and not is_nonpositive_completed_amount"
+      - name: had_thousands_separator
+        description: Source amount used thousands separators (D12).
+        data_tests: [not_null]
+      - name: channel
+        description: in_store or online.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [in_store, online]
+      - name: payment_method
+        description: Payment method.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [card, wallet, cash, gift_card]
+      - name: duplicate_rows_dropped
+        description: Number of extra export rows of this order_id moved to quarantine_orders (D01).
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: has_earn_entry
+        description: The ledger has an earn entry for this order.
+        data_tests: [not_null]
+      - name: is_guest_order
+        description: Order without a customer (D03). Kept for revenue; excluded from customer KPIs.
+        data_tests: [not_null]
+      - name: is_nonpositive_completed_amount
+        description: Completed order with gross_amount <= 0 (D04). Excluded in kpi_base_orders.
+        data_tests: [not_null]
+      - name: is_missing_earn_entry
+        description: Completed, non-guest order with no earn entry in the ledger (D05, orders side).
+        data_tests: [not_null]
+
+  - name: stg_order_items
+    description: One row per order line whose order exists. Orphan lines (D02) are in quarantine_order_items.
+    columns:
+      - name: order_item_id
+        description: Line id (primary key).
+        data_tests: [unique, not_null]
+      - name: order_id
+        description: Order the line belongs to.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_orders'), field: order_id}
+      - name: product_id
+        description: Product on the line.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_products'), field: product_id}
+      - name: qty
+        description: Quantity.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 1}
+      - name: unit_price
+        description: Unit price in USD.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: line_amount
+        description: qty * unit_price.
+
+  - name: stg_points_ledger
+    description: One row per points movement, all kept. D05 earn entries without an order are flagged. balance_after is the running balance per customer.
+    columns:
+      - name: ledger_id
+        description: Ledger entry id (primary key).
+        data_tests: [unique, not_null]
+      - name: customer_id
+        description: Account whose balance moves.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: order_id
+        description: Order behind an earn entry; null for redeem, expire and adjust.
+        data_tests:
+          - relationships:
+              arguments: {to: ref('stg_orders'), field: order_id}
+              config:
+                where: "not is_earn_without_order"
+      - name: entry_type
+        description: earn, redeem, expire or adjust.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [earn, redeem, expire, adjust]
+      - name: points
+        description: Signed points (credits positive, debits negative).
+        data_tests: [not_null]
+      - name: entry_ts
+        description: Entry time in UTC.
+        data_tests: [not_null]
+      - name: expires_at
+        description: When earned points expire (UTC), nullable.
+      - name: is_earn_without_order
+        description: Earn entry whose order_id is not an exported order (D05, ledger side).
+        data_tests: [not_null]
+      - name: balance_sort_order
+        description: Same-second ordering used for balance_after (adjust 0, earn 1, expire 2, redeem 3).
+      - name: balance_after
+        description: Running points balance of the customer after this entry, in time order with credits before debits at the same second, then ledger_id.
+        data_tests: [not_null]
+
+  - name: stg_rewards
+    description: One row per reward. Typed only.
+    columns:
+      - name: reward_id
+        description: Reward id (primary key).
+        data_tests: [unique, not_null]
+      - name: reward_name
+        description: Reward name.
+      - name: points_cost
+        description: Points needed.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 1}
+      - name: partner_id
+        description: Partner that funds the reward; null for programme-wide rewards.
+        data_tests:
+          - relationships:
+              arguments: {to: ref('stg_partners'), field: partner_id}
+      - name: is_active
+        description: Reward can still be redeemed.
+
+  - name: stg_redemptions
+    description: One row per redemption, all kept. D11 redemptions that exceed the balance are flagged.
+    columns:
+      - name: redemption_id
+        description: Redemption id (primary key).
+        data_tests: [unique, not_null]
+      - name: customer_id
+        description: Redeeming account.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: reward_id
+        description: Reward redeemed.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_rewards'), field: reward_id}
+      - name: redeemed_ts
+        description: Redemption time in UTC.
+        data_tests: [not_null]
+      - name: points_spent
+        description: Points taken from the balance.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 1}
+      - name: status
+        description: fulfilled or pending.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [fulfilled, pending]
+      - name: redeem_ledger_id
+        description: The matching redeem entry in stg_points_ledger (same customer, second and points).
+        data_tests: [unique, not_null]
+      - name: balance_before
+        description: Points balance just before this redemption.
+      - name: balance_after
+        description: Points balance just after this redemption.
+      - name: exceeds_balance
+        description: Points spent were more than balance_before (D11).
+        data_tests: [not_null]
+
+  - name: stg_campaigns
+    description: One row per campaign. Typed only.
+    columns:
+      - name: campaign_id
+        description: Campaign id (primary key).
+        data_tests: [unique, not_null]
+      - name: campaign_name
+        description: Campaign name.
+      - name: channel
+        description: email, push or sms.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [email, push, sms]
+      - name: objective
+        description: Campaign objective.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [win_back, onboarding, promo, broadcast]
+      - name: audience_rule
+        description: Plain-text targeting rule.
+      - name: start_date
+        description: First day of the campaign.
+        data_tests: [not_null]
+      - name: end_date
+        description: Last day of the campaign.
+        data_tests: [not_null]
+      - name: budget_amount
+        description: Budget in USD.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0}
+
+  - name: stg_campaign_sends
+    description: One row per message or holdout row. Typed only. Holdouts are the control group and are never sent.
+    columns:
+      - name: send_id
+        description: Send id (primary key).
+        data_tests: [unique, not_null]
+      - name: campaign_id
+        description: Campaign.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_campaigns'), field: campaign_id}
+      - name: customer_id
+        description: Targeted account.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: is_holdout
+        description: In the control group (not sent).
+        data_tests: [not_null]
+      - name: sent_ts
+        description: Send time in UTC; null for holdouts.
+        data_tests:
+          - not_null:
+              config:
+                where: "not is_holdout"
+      - name: delivered
+        description: Message was delivered.
+      - name: opened_ts
+        description: First open time in UTC, nullable.
+      - name: clicked_ts
+        description: First click time in UTC, nullable.
+      - name: converted_order_id
+        description: Completed order within 7 days of the send, nullable.
+        data_tests:
+          - relationships:
+              arguments: {to: ref('stg_orders'), field: order_id}
+
+  - name: stg_events
+    description: One row per event, all kept. D07 timestamps parsed and shift-corrected; D08 late arrivals flagged. The D09 device gap is reported in gap_report.
+    columns:
+      - name: event_id
+        description: Event id; follows arrival order (primary key).
+        data_tests: [unique, not_null]
+      - name: customer_id
+        description: Account.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_customers'), field: customer_id}
+      - name: event_ts
+        description: Event time in UTC (D07 local values shifted back).
+        data_tests: [not_null]
+      - name: event_date
+        description: UTC date of event_ts.
+        data_tests: [not_null]
+      - name: event_ts_as_written
+        description: Parsed source value before any shift. For audit and the D07 offset check.
+      - name: event_ts_raw
+        description: Source text, unchanged.
+      - name: event_ts_format
+        description: Shape of the source text (D07).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [iso_utc, local_ymd_dash, local_ymd_slash, local_dmy_slash_minutes]
+      - name: is_ts_shift_corrected
+        description: event_ts was written in local time and shifted to UTC (D07).
+        data_tests: [not_null]
+      - name: event_type
+        description: Event type.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [signup, profile_completed, first_order, order_placed, app_open, reward_viewed, redemption, unsubscribe]
+      - name: session_id
+        description: App session.
+        data_tests: [not_null]
+      - name: device
+        description: ios, android or web.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [ios, android, web]
+      - name: properties_json
+        description: Event properties as JSON text.
+      - name: latest_earlier_arrival_ts
+        description: Latest event_ts among events that arrived before this one (lower event_id). Null for the first event.
+      - name: arrival_lag_seconds_est
+        description: max(0, latest_earlier_arrival_ts - event_ts) in seconds; a lower bound of how late the event arrived (D08).
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: is_late_arrival
+        description: arrival lag above late_arrival_threshold_minutes (D08).
+        data_tests: [not_null]

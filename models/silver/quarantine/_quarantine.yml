@@ -1,0 +1,59 @@
+version: 2
+
+# Quarantine: source rows kept out of staging, never silently dropped. Each model
+# is an anti-join of the bronze table against its staging model, so any drop
+# shows up here; a reason other than the planned one fails accepted_values.
+
+models:
+  - name: quarantine_orders
+    description: Source order rows not kept in stg_orders. Expected reason only D01_DUPLICATE_ORDER_ROW.
+    columns:
+      - name: source_row_id
+        description: Export row id of the dropped row (primary key).
+        data_tests: [unique, not_null]
+      - name: order_id
+        description: Business order id.
+        data_tests: [not_null]
+      - name: reason_code
+        description: Why the row is not in staging.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [D01_DUPLICATE_ORDER_ROW]
+      - name: kept_source_row_id
+        description: The source_row_id kept in stg_orders for the same order_id.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('stg_orders'), field: source_row_id}
+      - name: customer_id
+        description: Customer on the source row.
+      - name: partner_id
+        description: Partner on the source row.
+      - name: order_ts_raw
+        description: Source timestamp text.
+      - name: status
+        description: Source status.
+      - name: gross_amount_raw
+        description: Source amount text.
+
+  - name: quarantine_order_items
+    description: Source order lines not kept in stg_order_items. Expected reason only D02_ORPHAN_ORDER_ITEM.
+    columns:
+      - name: order_item_id
+        description: Line id (primary key).
+        data_tests: [unique, not_null]
+      - name: order_id
+        description: The order id the line points at, which does not exist.
+      - name: reason_code
+        description: Why the line is not in staging.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [D02_ORPHAN_ORDER_ITEM]
+      - name: product_id
+        description: Product on the line.
+      - name: qty
+        description: Quantity as exported.
+      - name: unit_price
+        description: Unit price as exported.

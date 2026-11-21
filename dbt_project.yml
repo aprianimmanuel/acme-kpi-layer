@@ -18,12 +18,20 @@ vars:
   # Folder with the generator's truth files (defects_manifest.csv, truth.json).
   # Override with ACME_TRUTH_PATH. Read only by reconciliation tests, never by models.
   truth_path: "{{ env_var('ACME_TRUTH_PATH', '../acme-rewards-data/out/truth') }}"
+  # D07: timestamps written without an offset are local time, this many hours
+  # ahead of UTC. Staging subtracts it; tests/defects/assert_d07_local_offset_matches_data.sql
+  # re-estimates it from same-session events and fails if the data disagrees.
+  source_local_offset_hours: 7
+  # D08: an event is "late" when its time is this far behind the latest event
+  # that arrived before it (event_id = arrival order). Normal lag is under 2 minutes.
+  late_arrival_threshold_minutes: 60
 
 models:
   acme_kpi_layer:
     bronze:
       +materialized: view
     silver:
-      +materialized: view
+      # tables, not views: tests and gold read them many times
+      +materialized: table
     gold:
       +materialized: table

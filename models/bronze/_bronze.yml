@@ -1,0 +1,30 @@
+version: 2
+
+# Bronze views: `select * from source(...)`, one per generator table, no logic.
+# They exist so silver models and dbt unit tests read a relation DuckDB knows
+# (unit tests cannot read column types from an external parquet source).
+# The views hold a relative parquet path: query them from the repo root.
+
+models:
+  - name: brz_customers
+    description: Bronze view over source bronze.customers, unchanged.
+  - name: brz_partners
+    description: Bronze view over source bronze.partners, unchanged.
+  - name: brz_products
+    description: Bronze view over source bronze.products, unchanged.
+  - name: brz_orders
+    description: Bronze view over source bronze.orders, unchanged.
+  - name: brz_order_items
+    description: Bronze view over source bronze.order_items, unchanged.
+  - name: brz_points_ledger
+    description: Bronze view over source bronze.points_ledger, unchanged.
+  - name: brz_rewards
+    description: Bronze view over source bronze.rewards, unchanged.
+  - name: brz_redemptions
+    description: Bronze view over source bronze.redemptions, unchanged.
+  - name: brz_campaigns
+    description: Bronze view over source bronze.campaigns, unchanged.
+  - name: brz_campaign_sends
+    description: Bronze view over source bronze.campaign_sends, unchanged.
+  - name: brz_events
+    description: Bronze view over source bronze.events, unchanged.
