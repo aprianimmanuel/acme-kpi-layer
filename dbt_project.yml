@@ -34,6 +34,10 @@ vars:
   # (net_revenue, completed_orders, average_order_value). The 'all' dimension is always there.
   registry_grains: [day, week, month, all_time]
   registry_dimensions: [partner_id]
+  # Reconciliation (tests and scripts/expected_from_clean.py): allowed relative
+  # difference between a gold value and its reference, after rounding gold to the
+  # reference's published precision. 0.0 = exact; it is exact today, so keep it there.
+  truth_tolerance: 0.0
 
 models:
   acme_kpi_layer:

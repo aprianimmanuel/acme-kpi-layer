@@ -48,7 +48,8 @@ acme-rewards-data/out/bronze/parquet/*.parquet          (generator output, read 
            kpi_base_<entity>     the only inputs gold KPIs may use (no test accounts)
            kpi_base_<entity>_excluded   what the KPI base left out, with reason_code
         |
-  gold     KPI models, one definition per metric in seeds/kpi_dictionary.csv   (step 3)
+  gold     metric_registry (all metric logic) -> rpt_* reports (reshape only)
+           one definition per metric in seeds/kpi_dictionary.csv; see docs/kpi-reconciliation.md
 ```
 
 **Naming conventions**
@@ -61,7 +62,7 @@ acme-rewards-data/out/bronze/parquet/*.parquet          (generator output, read 
 | `kpi_base_` | silver | KPI-ready entity; `kpi_base_*_excluded` lists exclusions |
 | `reason_code` values | silver | `Dxx_SHORT_NAME`, matching the defect id |
 
-**Materialisation.** Bronze models are views. Silver models are tables, because tests and gold read them many times. Gold models will be tables.
+**Materialisation.** Bronze models are views. Silver models are tables, because tests and gold read them many times. Gold models are tables.
 
 **Configuration** (`dbt_project.yml` vars, env overrides):
 

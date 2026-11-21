@@ -1,4 +1,4 @@
-.PHONY: setup debug build test docs qa scan guard clean help
+.PHONY: setup debug build test docs qa scan guard reconcile lint pytest clean help
 
 DBT ?= DBT_PROFILES_DIR=. uv run dbt
 DENYLIST ?= $(HOME)/Documents/Project/side-hustle/.denylist-private.txt
@@ -9,7 +9,10 @@ help:
 	@echo "make build  dbt build"
 	@echo "make test   dbt test"
 	@echo "make docs   dbt docs generate"
-	@echo "make qa     guard + parse + build + test"
+	@echo "make qa     guard + lint + pytest + parse + build + test + reconcile"
+	@echo "make reconcile  gold vs an independent rebuild from bronze + manifest (after build)"
+	@echo "make lint   ruff check + format check (scripts/, tests_py/)"
+	@echo "make pytest pytest for scripts/"
 	@echo "make scan   grep repo for denylisted words"
 	@echo "make guard  fail if a model reads the defect manifest, or a report model does more than reshape metric_registry"
 	@echo "make clean  dbt clean and remove the local DuckDB file"
@@ -56,10 +59,24 @@ guard:
 	  echo "GUARD FAILED: a report model computes a metric (sum/avg/count/min)"; exit 1; \
 	else echo "guard ok: report models only read metric_registry"; fi
 
-qa: guard
+# Independent expected values (scripts/expected_from_clean.py): rebuilds the clean orders
+# from bronze + the defect manifest, checks them against truth.json, then compares the
+# KPIs with metric_registry in data/acme.duckdb. Needs `make build` first.
+reconcile:
+	uv run python scripts/expected_from_clean.py --gold data/acme.duckdb
+
+lint:
+	uv run ruff check .
+	uv run ruff format --check .
+
+pytest:
+	uv run pytest -q
+
+qa: guard lint pytest
 	$(DBT) parse
 	$(DBT) build
 	$(DBT) test
+	$(MAKE) reconcile
 
 clean:
 	$(DBT) clean

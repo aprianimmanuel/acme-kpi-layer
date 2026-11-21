@@ -10,3 +10,5 @@ data/*.duckdb.wal
 *.env
 .denylist*
 .user.yml
+.pytest_cache/
+.ruff_cache/
