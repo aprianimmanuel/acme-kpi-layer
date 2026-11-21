@@ -39,6 +39,7 @@ Two folders are read from the sibling data repo, both overridable by environment
 | `tests/completeness` | nothing dropped silently between bronze, staging, quarantine and KPI base |
 | `docs/defect-handling.md` | defect-to-handling table and architecture note |
 | `docs/kpi-reconciliation.md` | gold vs truth.json and vs an independent rebuild: route and numbers per KPI |
+| `docs/same-number-demo.md` | one definition changed in one place moves both reports (a recorded run) |
 | `scripts/expected_from_clean.py` | independent expected KPI values from bronze + manifest (`make reconcile`); tests in `tests_py/` |
 | `macros/bronze_parquet.sql` | ad hoc helper: `{{ bronze_parquet('orders') }}` in `dbt show` |
 | `profiles.yml` | DuckDB profile, file at `data/acme.duckdb` (gitignored) |
