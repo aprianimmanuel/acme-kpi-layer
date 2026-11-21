@@ -11,7 +11,7 @@ help:
 	@echo "make docs   dbt docs generate"
 	@echo "make qa     guard + parse + build + test"
 	@echo "make scan   grep repo for denylisted words"
-	@echo "make guard  fail if a model reads the defect manifest (tests only)"
+	@echo "make guard  fail if a model reads the defect manifest, or a report model does more than reshape metric_registry"
 	@echo "make clean  dbt clean and remove the local DuckDB file"
 
 setup:
@@ -49,6 +49,12 @@ guard:
 	@if grep -rnE 'defects_manifest|truth_path|reconcile_with_manifest' models/ ; then \
 	  echo "GUARD FAILED: a model refers to the defect manifest"; exit 1; \
 	else echo "guard ok: no model reads the defect manifest"; fi
+	@# Report models only reshape metric_registry: no other input, no aggregation.
+	@if grep -nE "ref\(" models/gold/rpt_*.sql | grep -v "ref('metric_registry')" ; then \
+	  echo "GUARD FAILED: a report model reads something other than metric_registry"; exit 1; \
+	elif grep -niE "\b(sum|avg|count|min)[[:space:]]*\(" models/gold/rpt_*.sql ; then \
+	  echo "GUARD FAILED: a report model computes a metric (sum/avg/count/min)"; exit 1; \
+	else echo "guard ok: report models only read metric_registry"; fi
 
 qa: guard
 	$(DBT) parse

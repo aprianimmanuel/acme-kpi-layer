@@ -63,3 +63,81 @@ models:
       - name: is_complete_period
         description: True when the whole period lies inside history_start_date .. as_of_date (edge weeks and months are partial).
         data_tests: [not_null]
+
+  - name: rpt_executive_weekly
+    description: >
+      Executive weekly view, one row per ISO week (Mon-Sun), overall figures. Reads
+      metric_registry only and does no arithmetic (make guard enforces it).
+      active_customers_30d is the rolling value as of the week's Sunday; null for the
+      first weeks, before a full 30-day window exists.
+    columns:
+      - name: week_start
+        description: Monday of the week.
+        data_tests: [unique, not_null]
+      - name: week_end
+        description: Sunday of the week.
+        data_tests: [unique, not_null]
+      - name: is_complete_week
+        description: True when all seven days lie inside the reporting window.
+        data_tests: [not_null]
+      - name: net_revenue
+        description: net_revenue for the week (USD).
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: completed_orders
+        description: completed_orders for the week.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: average_order_value
+        description: average_order_value for the week (USD).
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+      - name: active_customers_30d
+        description: Distinct customers with a completed order in the 30 days ending on week_end.
+        data_tests:
+          - not_null:
+              config:
+                where: "week_end >= date '{{ var('history_start_date') }}' + 29"
+          - accepted_range:
+              arguments: {min_value: 0}
+
+  - name: rpt_marketing_daily
+    description: >
+      Marketing daily view, one row per day, overall figures. Reads metric_registry
+      only and does no arithmetic (make guard enforces it). active_customers_30d is the
+      rolling value as of that day; null before the first full 30-day window.
+    columns:
+      - name: report_date
+        description: The day (UTC).
+        data_tests: [unique, not_null]
+      - name: net_revenue
+        description: net_revenue for the day (USD).
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: completed_orders
+        description: completed_orders for the day.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: average_order_value
+        description: average_order_value for the day (USD).
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+      - name: active_customers_30d
+        description: Distinct customers with a completed order in the 30 days ending on report_date.
+        data_tests:
+          - not_null:
+              config:
+                where: "report_date >= date '{{ var('history_start_date') }}' + 29"
+          - accepted_range:
+              arguments: {min_value: 0}
