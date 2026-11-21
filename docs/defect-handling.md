@@ -29,7 +29,8 @@ Every reconciliation matches the manifest exactly: equal counts and identical ke
 
 - **D05 and guest orders.** A completed guest order (D03) also has no earn entry, because there is no account to earn on. That is expected, not a ledger mismatch, so the orders-side rule skips guests. Without that rule the count would be 452 plus the completed guest orders.
 - **D07 offset, and how it was detected.** The data does not state the offset. `tests/defects/assert_d07_local_offset_matches_data.sql` estimates it: each offset-less event, as written, is compared with the ISO UTC events of the same session. 6,678 of the 11,992 local events share a session with an ISO event, and 6,666 of those sit exactly 7 h ahead (median 7.00 h). The test fails if the rounded median ever differs from `source_local_offset_hours`. `customers.signup_ts` has no session to compare with. It gets the same offset because it comes from the same export writer. After the correction, 5,464 events move to a different UTC date.
-- **D07 precision.** The `dd/mm/yyyy hh:mm` shape carries no seconds, so those timestamps are exact to the minute only.
+- **D07 precision.** The `dd/mm/yyyy hh:mm` shape carries no seconds, so those timestamps are exact to the minute only. 298 customer signups have this shape. For the retention KPIs this cannot matter: `scripts/expected_from_clean.py` recomputes every cohort, observed and retained flag with those signups 59 s later and none changes.
+- **D07 and retention cohorts.** The cohort is the UTC month of the corrected `signup_ts`. 12 of the 840 local-time signups are written in a different month than their UTC month (8 of them inside the history window, 2 written as 2026-11-01 that belong to the October cohort). `tests/gold/assert_cohort_month_uses_corrected_signup_ts.sql` fails if any customer's cohort is not the UTC month, and the unit test `kpi_base_customers_cohort_month_is_the_utc_month_of_the_corrected_signup` covers the month boundary.
 - **D08 is a lower bound.** The true arrival time is not exported, so `arrival_lag_seconds_est` is the gap to the latest earlier-arrived event. Normal arrivals lag by under 2 minutes, so the 60-minute threshold (`late_arrival_threshold_minutes`) separates late events cleanly. D07 must be fixed first: with uncorrected local times, the +7 h values inflate the watermark and 583,684 events would look late.
 - **D09 uses all events,** shift-corrected. Corrected events can only fill a day, never empty one. The planted gap had no events at all, so it is found exactly.
 - **D11 depends on the ledger as exported.** That includes the D05 orphan earn entries, which do add to the balance. That is how the balance was computed when the defect was planted.
@@ -48,7 +49,8 @@ acme-rewards-data/out/bronze/parquet/*.parquet          (generator output, read 
            kpi_base_<entity>     the only inputs gold KPIs may use (no test accounts)
            kpi_base_<entity>_excluded   what the KPI base left out, with reason_code
         |
-  gold     metric_registry (all metric logic) -> rpt_* reports (reshape only)
+  gold     dim_customer (customer-level rules) -> metric_registry (every published number)
+           -> rpt_* reports (reshape only)
            one definition per metric in seeds/kpi_dictionary.csv; see docs/kpi-reconciliation.md
 ```
 

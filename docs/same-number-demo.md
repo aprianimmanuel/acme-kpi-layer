@@ -7,7 +7,7 @@ Two consumer models show the batch 1 KPIs to two audiences:
 | `rpt_executive_weekly` | leadership | one row per ISO week (Mon-Sun) |
 | `rpt_marketing_daily` | marketing | one row per day |
 
-Neither model holds metric logic. Both read `metric_registry` and only reshape its rows. `make guard` fails if a `rpt_*` model reads any other model or calls `sum`, `avg`, `count` or `min`. Where the two grains overlap, `tests/gold/assert_reports_agree_on_shared_metrics.sql` checks that they agree:
+Neither model holds metric logic. Both read `metric_registry` and only reshape its rows. `make guard` fails if a `rpt_*` model reads any other model or computes anything (since gold batch 2: any function except the pivot `max(case when metric_id = '...' then <column> end)`, any window function, any `source()`; see `scripts/guard_reports.py`). Where the two grains overlap, `tests/gold/assert_reports_agree_on_shared_metrics.sql` checks that they agree:
 
 - `active_customers_30d`: the weekly value (as of Sunday) equals the daily value on that Sunday;
 - `net_revenue`, `completed_orders`: the weekly value equals the sum of the week's seven daily values;
@@ -73,6 +73,8 @@ Whole history (registry `all_time`): net_revenue 3,354,575.86 to 3,460,100.67, c
 The bridged average order value still matched truth at 2 dp (39.49). Refunds have about the same average size as completed orders, so AOV alone would not have caught this change. Revenue and order counts did.
 
 **4. Reverted with git:** `git checkout -- models/gold/metric_registry.sql`, then `dbt build` (`PASS=309 WARN=0 ERROR=0`) and `make reconcile` (730 of 730 equal). Every number in both reports was back to its "before" value, checked by diffing the captured output.
+
+> **Since gold batch 2** (after this recording), the "what counts as a sale" line is the macro `is_sale()` in `macros/is_sale.sql`. `metric_registry` and `dim_customer` both use it. The same one-line edit, made there, would now also move the retention, repeat purchase and RFM numbers.
 
 ## Takeaway
 
