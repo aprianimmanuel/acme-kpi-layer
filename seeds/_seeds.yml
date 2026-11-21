@@ -1,0 +1,43 @@
+version: 2
+
+seeds:
+  - name: kpi_dictionary
+    description: >
+      The KPI dictionary, written before any KPI model. One row per metric with its
+      business meaning, formula, grain, owning team (role names, invented) and status.
+      `planned` metrics are built in the gold layer; `deferred` ones are not built yet.
+    config:
+      column_types:
+        metric_id: varchar
+        metric_name: varchar
+        business_meaning: varchar
+        formula: varchar
+        grain: varchar
+        owner: varchar
+        status: varchar
+    columns:
+      - name: metric_id
+        description: Stable snake_case id; the gold model or column that implements the metric uses this name.
+        data_tests: [unique, not_null]
+      - name: metric_name
+        description: Human-readable name.
+        data_tests: [not_null]
+      - name: business_meaning
+        description: What the number means to a business reader, in one sentence.
+        data_tests: [not_null]
+      - name: formula
+        description: Calculation in plain SQL-like terms, naming the silver/gold model it reads.
+        data_tests: [not_null]
+      - name: grain
+        description: The level the metric is reported at.
+        data_tests: [not_null]
+      - name: owner
+        description: Owning team, as a role name (invented).
+        data_tests: [not_null]
+      - name: status
+        description: planned (to be built in gold) or deferred (not built yet).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [planned, deferred]
