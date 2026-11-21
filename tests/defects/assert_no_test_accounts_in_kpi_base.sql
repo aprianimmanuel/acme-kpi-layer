@@ -10,3 +10,8 @@ select 'kpi_base_orders', customer_id
 from {{ ref('kpi_base_orders') }}
 where customer_id in (select customer_id from test_ids)
    or source_customer_id in (select customer_id from test_ids)
+union all
+-- the customer KPIs (retention cohorts, repeat purchase, RFM) count dim_customer rows
+select 'dim_customer', customer_id
+from {{ ref('dim_customer') }}
+where customer_id in (select customer_id from test_ids)

@@ -37,7 +37,8 @@ with orders as (
 ),
 
 -- ============================================================ metric definitions
--- What counts as a sale. Used by net_revenue, completed_orders, average_order_value
+-- What counts as a sale: macro is_sale() (macros/is_sale.sql), the one definition
+-- shared with dim_customer. Used by net_revenue, completed_orders, average_order_value
 -- and active_customers_30d. Completed orders only: refunded and cancelled orders are
 -- excluded (status is the final state), not subtracted. Guest orders count as sales.
 sales_flagged as (
@@ -47,7 +48,7 @@ sales_flagged as (
         partner_id,
         customer_id,
         gross_amount,
-        status = 'completed' as is_sale
+        {{ is_sale('status') }} as is_sale
     from orders
 ),
 

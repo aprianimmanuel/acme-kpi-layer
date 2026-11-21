@@ -1,0 +1,191 @@
+version: 2
+
+# dbt unit tests for the customer-level KPIs (gold batch 2): dim_customer holds the
+# per-customer definitions (retention flags, buyer flags, RFM scores and segment).
+# Written before the model and seen failing against a deliberately naive stub.
+# Run alone with: dbt test --select "test_type:unit,path:models/gold"
+
+unit_tests:
+
+  # ------------------------------------------------------------ retention flags
+  - name: dim_customer_retention_windows_are_timestamp_differences
+    description: >
+      retention_dN counts a new member (signup_ts on or after history_start_date)
+      with a completed order whose age, order_ts - signup_ts, is in (N-30, N] days as
+      a timestamp difference: an order at age 0 does not count for d30 (1); exactly
+      30 days counts for d30 (2), 30 days + 1 s for d60 (3); 30 calendar days but
+      30 days 30 minutes of age is d60, not d30 (4); exactly 90 days is d90 (5),
+      90 days + 1 s is nothing (10). Observed when signup_ts + N days <= as_of_date + 1
+      day 00:00: exactly on the edge is observed (6), one second later is not (7);
+      unobserved means is_retained is null. An existing member (signed up before the
+      window) is never in a cohort (8). Refunded and cancelled orders are not sales
+      (9). Orders of a customer outside kpi_base_customers (a test account) and guest
+      orders create no row.
+    model: dim_customer
+    overrides:
+      vars:
+        history_start_date: "2026-05-01"
+        as_of_date: "2026-08-08"
+    given:
+      - input: ref('kpi_base_customers')
+        rows:
+          - {customer_id: 1,  signup_ts: "2026-05-10 12:00:00", signup_cohort_month: "2026-05-01", signup_channel: organic}
+          - {customer_id: 2,  signup_ts: "2026-05-10 12:00:00", signup_cohort_month: "2026-05-01", signup_channel: organic}
+          - {customer_id: 3,  signup_ts: "2026-05-10 12:00:00", signup_cohort_month: "2026-05-01", signup_channel: organic}
+          - {customer_id: 4,  signup_ts: "2026-05-10 23:00:00", signup_cohort_month: "2026-05-01", signup_channel: organic}
+          - {customer_id: 5,  signup_ts: "2026-05-10 12:00:00", signup_cohort_month: "2026-05-01", signup_channel: organic}
+          - {customer_id: 6,  signup_ts: "2026-07-10 00:00:00", signup_cohort_month: "2026-07-01", signup_channel: email}
+          - {customer_id: 7,  signup_ts: "2026-07-10 00:00:01", signup_cohort_month: "2026-07-01", signup_channel: email}
+          - {customer_id: 8,  signup_ts: "2026-04-30 23:59:59", signup_cohort_month: "2026-04-01", signup_channel: email}
+          - {customer_id: 9,  signup_ts: "2026-07-01 00:00:00", signup_cohort_month: "2026-07-01", signup_channel: email}
+          - {customer_id: 10, signup_ts: "2026-05-10 12:00:00", signup_cohort_month: "2026-05-01", signup_channel: organic}
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: R1,  customer_id: 1,    order_ts: "2026-05-10 12:00:00", order_date: "2026-05-10", status: completed, gross_amount: 10.00}
+          - {order_id: R2,  customer_id: 2,    order_ts: "2026-06-09 12:00:00", order_date: "2026-06-09", status: completed, gross_amount: 10.00}
+          - {order_id: R3,  customer_id: 3,    order_ts: "2026-06-09 12:00:01", order_date: "2026-06-09", status: completed, gross_amount: 10.00}
+          - {order_id: R4,  customer_id: 4,    order_ts: "2026-06-09 23:30:00", order_date: "2026-06-09", status: completed, gross_amount: 10.00}
+          - {order_id: R5,  customer_id: 5,    order_ts: "2026-08-08 12:00:00", order_date: "2026-08-08", status: completed, gross_amount: 10.00}
+          - {order_id: R6,  customer_id: 6,    order_ts: "2026-07-20 10:00:00", order_date: "2026-07-20", status: completed, gross_amount: 10.00}
+          - {order_id: R7,  customer_id: 7,    order_ts: "2026-07-11 10:00:00", order_date: "2026-07-11", status: completed, gross_amount: 10.00}
+          - {order_id: R8,  customer_id: 8,    order_ts: "2026-05-05 10:00:00", order_date: "2026-05-05", status: completed, gross_amount: 10.00}
+          - {order_id: R9,  customer_id: 9,    order_ts: "2026-07-05 10:00:00", order_date: "2026-07-05", status: refunded,  gross_amount: 10.00}
+          - {order_id: R10, customer_id: 9,    order_ts: "2026-07-06 10:00:00", order_date: "2026-07-06", status: cancelled, gross_amount: 10.00}
+          - {order_id: R11, customer_id: 10,   order_ts: "2026-08-08 12:00:01", order_date: "2026-08-08", status: completed, gross_amount: 10.00}
+          - {order_id: R12, customer_id: 99,   order_ts: "2026-05-20 10:00:00", order_date: "2026-05-20", status: completed, gross_amount: 10.00}
+          - {order_id: R13, customer_id: null, order_ts: "2026-05-20 10:00:00", order_date: "2026-05-20", status: completed, gross_amount: 10.00}
+    expect:
+      rows:
+        - {customer_id: 1,  signup_cohort_month: "2026-05-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: true,  is_retained_60d: false, is_observed_90d: true,  is_retained_90d: false}
+        - {customer_id: 2,  signup_cohort_month: "2026-05-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: true,  is_observed_60d: true,  is_retained_60d: false, is_observed_90d: true,  is_retained_90d: false}
+        - {customer_id: 3,  signup_cohort_month: "2026-05-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: true,  is_retained_60d: true,  is_observed_90d: true,  is_retained_90d: false}
+        - {customer_id: 4,  signup_cohort_month: "2026-05-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: true,  is_retained_60d: true,  is_observed_90d: true,  is_retained_90d: false}
+        - {customer_id: 5,  signup_cohort_month: "2026-05-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: true,  is_retained_60d: false, is_observed_90d: true,  is_retained_90d: true}
+        - {customer_id: 6,  signup_cohort_month: "2026-07-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: true,  is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null}
+        - {customer_id: 7,  signup_cohort_month: "2026-07-01", is_new_member: true,  is_observed_30d: false, is_retained_30d: null,  is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null}
+        - {customer_id: 8,  signup_cohort_month: "2026-04-01", is_new_member: false, is_observed_30d: false, is_retained_30d: null,  is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null}
+        - {customer_id: 9,  signup_cohort_month: "2026-07-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null}
+        - {customer_id: 10, signup_cohort_month: "2026-05-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: true,  is_retained_60d: false, is_observed_90d: true,  is_retained_90d: false}
+
+  # ------------------------------------------------------------ buyers, repeat buyers
+  - name: dim_customer_counts_sales_of_the_canonical_customer_in_the_window
+    description: >
+      completed_orders, net_revenue and last_order_ts count sales only (status
+      'completed') dated history_start_date .. as_of_date, under the canonical
+      customer_id. D06: order P2 was placed on duplicate account 205 and is carried by
+      kpi_base_orders as canonical 101, so 101 is one repeat buyer with 2 orders. A
+      buyer has >= 1 sale; a repeat buyer >= 2. 102 has one sale and one refund: a
+      buyer, not a repeat buyer. 103 (only a cancelled order) and 104 (no order) are
+      not buyers, so they are outside the repeat_purchase_rate denominator. 105's
+      orders before and after the window do not count.
+    model: dim_customer
+    overrides:
+      vars:
+        history_start_date: "2026-06-01"
+        as_of_date: "2026-06-30"
+    given:
+      - input: ref('kpi_base_customers')
+        rows:
+          - {customer_id: 101, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: organic}
+          - {customer_id: 102, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: organic}
+          - {customer_id: 103, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+          - {customer_id: 104, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+          - {customer_id: 105, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: P1,  customer_id: 101,  source_customer_id: 101,  order_ts: "2026-06-10 10:00:00", order_date: "2026-06-10", status: completed, gross_amount: 10.00}
+          - {order_id: P2,  customer_id: 101,  source_customer_id: 205,  order_ts: "2026-06-20 10:00:00", order_date: "2026-06-20", status: completed, gross_amount: 15.00}
+          - {order_id: P3,  customer_id: 102,  source_customer_id: 102,  order_ts: "2026-06-11 10:00:00", order_date: "2026-06-11", status: completed, gross_amount: 20.00}
+          - {order_id: P4,  customer_id: 102,  source_customer_id: 102,  order_ts: "2026-06-12 10:00:00", order_date: "2026-06-12", status: refunded,  gross_amount: 30.00}
+          - {order_id: P5,  customer_id: 103,  source_customer_id: 103,  order_ts: "2026-06-13 10:00:00", order_date: "2026-06-13", status: cancelled, gross_amount: 40.00}
+          - {order_id: P6,  customer_id: 105,  source_customer_id: 105,  order_ts: "2026-05-31 23:59:59", order_date: "2026-05-31", status: completed, gross_amount: 5.00}
+          - {order_id: P7,  customer_id: 105,  source_customer_id: 105,  order_ts: "2026-06-15 10:00:00", order_date: "2026-06-15", status: completed, gross_amount: 7.00}
+          - {order_id: P8,  customer_id: 105,  source_customer_id: 105,  order_ts: "2026-07-01 00:00:00", order_date: "2026-07-01", status: completed, gross_amount: 9.00}
+          - {order_id: P9,  customer_id: null, source_customer_id: null, order_ts: "2026-06-16 10:00:00", order_date: "2026-06-16", status: completed, gross_amount: 9.00}
+          - {order_id: P10, customer_id: 999,  source_customer_id: 999,  order_ts: "2026-06-16 10:00:00", order_date: "2026-06-16", status: completed, gross_amount: 9.00}
+          - {order_id: P11, customer_id: 999,  source_customer_id: 999,  order_ts: "2026-06-17 10:00:00", order_date: "2026-06-17", status: completed, gross_amount: 9.00}
+    expect:
+      rows:
+        - {customer_id: 101, completed_orders: 2, net_revenue: 25.00, last_order_ts: "2026-06-20 10:00:00", is_buyer: true,  is_repeat_buyer: true}
+        - {customer_id: 102, completed_orders: 1, net_revenue: 20.00, last_order_ts: "2026-06-11 10:00:00", is_buyer: true,  is_repeat_buyer: false}
+        - {customer_id: 103, completed_orders: 0, net_revenue: 0.00,  last_order_ts: null,                  is_buyer: false, is_repeat_buyer: false}
+        - {customer_id: 104, completed_orders: 0, net_revenue: 0.00,  last_order_ts: null,                  is_buyer: false, is_repeat_buyer: false}
+        - {customer_id: 105, completed_orders: 1, net_revenue: 7.00,  last_order_ts: "2026-06-15 10:00:00", is_buyer: true,  is_repeat_buyer: false}
+
+  # ------------------------------------------------------------ RFM
+  - name: dim_customer_rfm_quintiles_break_ties_by_customer_id_and_rules_have_priority
+    description: >
+      10 buyers, so score = ceil(5 * rank / 10) = ceil(rank / 2). Ties are broken by
+      ascending customer_id, also across a quintile boundary: 102 and 103 share their
+      last order (R ranks 2 and 3: R 1 and 2), as do 104 and 105 (ranks 4, 5: R 2 and
+      3); 102, 106 and 110 all have 2 orders (F ranks 3, 4, 5: F 2, 2, 3). M ranks
+      revenue the same way (104's single 500.00 order is M 5). The refunded order of
+      101 on 06-29 is not a sale, so 101 stays the least recent. 111 has no sale: no
+      scores, no segment, and not in n. Segments, first match wins: 108 (R4 F4) and 109
+      champions; 103 (R2 F4) at_risk, not loyal; 101 (R1 F3) at_risk; 105 (R3 F5)
+      loyal; 107 (R4 F1) new_or_occasional; 102 and 104 hibernating; 106 (R3 F2) and
+      110 (R5 F3) needs_attention. Recency is in fractional days to as_of_date + 1 day.
+    model: dim_customer
+    overrides:
+      vars:
+        history_start_date: "2026-05-01"
+        as_of_date: "2026-06-30"
+    given:
+      - input: ref('kpi_base_customers')
+        rows:
+          - {customer_id: 101, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: organic}
+          - {customer_id: 102, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: organic}
+          - {customer_id: 103, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: organic}
+          - {customer_id: 104, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: organic}
+          - {customer_id: 105, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: organic}
+          - {customer_id: 106, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+          - {customer_id: 107, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+          - {customer_id: 108, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+          - {customer_id: 109, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+          - {customer_id: 110, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+          - {customer_id: 111, signup_ts: "2026-01-15 10:00:00", signup_cohort_month: "2026-01-01", signup_channel: email}
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: F01, customer_id: 101, order_ts: "2026-05-10 10:00:00", order_date: "2026-05-10", status: completed, gross_amount: 10.00}
+          - {order_id: F02, customer_id: 101, order_ts: "2026-05-20 10:00:00", order_date: "2026-05-20", status: completed, gross_amount: 10.00}
+          - {order_id: F03, customer_id: 101, order_ts: "2026-06-01 00:00:00", order_date: "2026-06-01", status: completed, gross_amount: 10.00}
+          - {order_id: F04, customer_id: 101, order_ts: "2026-06-29 10:00:00", order_date: "2026-06-29", status: refunded,  gross_amount: 10.00}
+          - {order_id: F05, customer_id: 102, order_ts: "2026-05-11 10:00:00", order_date: "2026-05-11", status: completed, gross_amount: 10.00}
+          - {order_id: F06, customer_id: 102, order_ts: "2026-06-02 12:00:00", order_date: "2026-06-02", status: completed, gross_amount: 10.00}
+          - {order_id: F07, customer_id: 103, order_ts: "2026-05-12 10:00:00", order_date: "2026-05-12", status: completed, gross_amount: 10.00}
+          - {order_id: F08, customer_id: 103, order_ts: "2026-05-13 10:00:00", order_date: "2026-05-13", status: completed, gross_amount: 10.00}
+          - {order_id: F09, customer_id: 103, order_ts: "2026-05-14 10:00:00", order_date: "2026-05-14", status: completed, gross_amount: 10.00}
+          - {order_id: F10, customer_id: 103, order_ts: "2026-06-02 12:00:00", order_date: "2026-06-02", status: completed, gross_amount: 10.00}
+          - {order_id: F11, customer_id: 104, order_ts: "2026-06-03 06:00:00", order_date: "2026-06-03", status: completed, gross_amount: 500.00}
+          - {order_id: F12, customer_id: 105, order_ts: "2026-05-15 10:00:00", order_date: "2026-05-15", status: completed, gross_amount: 10.00}
+          - {order_id: F13, customer_id: 105, order_ts: "2026-05-16 10:00:00", order_date: "2026-05-16", status: completed, gross_amount: 10.00}
+          - {order_id: F14, customer_id: 105, order_ts: "2026-05-17 10:00:00", order_date: "2026-05-17", status: completed, gross_amount: 10.00}
+          - {order_id: F15, customer_id: 105, order_ts: "2026-05-18 10:00:00", order_date: "2026-05-18", status: completed, gross_amount: 10.00}
+          - {order_id: F16, customer_id: 105, order_ts: "2026-06-03 06:00:00", order_date: "2026-06-03", status: completed, gross_amount: 10.00}
+          - {order_id: F17, customer_id: 106, order_ts: "2026-05-19 10:00:00", order_date: "2026-05-19", status: completed, gross_amount: 10.00}
+          - {order_id: F18, customer_id: 106, order_ts: "2026-06-04 00:00:00", order_date: "2026-06-04", status: completed, gross_amount: 10.00}
+          - {order_id: F19, customer_id: 107, order_ts: "2026-06-05 00:00:00", order_date: "2026-06-05", status: completed, gross_amount: 10.00}
+          - {order_id: F20, customer_id: 108, order_ts: "2026-05-21 10:00:00", order_date: "2026-05-21", status: completed, gross_amount: 10.00}
+          - {order_id: F21, customer_id: 108, order_ts: "2026-05-22 10:00:00", order_date: "2026-05-22", status: completed, gross_amount: 10.00}
+          - {order_id: F22, customer_id: 108, order_ts: "2026-05-23 10:00:00", order_date: "2026-05-23", status: completed, gross_amount: 10.00}
+          - {order_id: F23, customer_id: 108, order_ts: "2026-06-06 00:00:00", order_date: "2026-06-06", status: completed, gross_amount: 10.00}
+          - {order_id: F24, customer_id: 109, order_ts: "2026-05-24 10:00:00", order_date: "2026-05-24", status: completed, gross_amount: 10.00}
+          - {order_id: F25, customer_id: 109, order_ts: "2026-05-25 10:00:00", order_date: "2026-05-25", status: completed, gross_amount: 10.00}
+          - {order_id: F26, customer_id: 109, order_ts: "2026-05-26 10:00:00", order_date: "2026-05-26", status: completed, gross_amount: 10.00}
+          - {order_id: F27, customer_id: 109, order_ts: "2026-05-27 10:00:00", order_date: "2026-05-27", status: completed, gross_amount: 10.00}
+          - {order_id: F28, customer_id: 109, order_ts: "2026-06-07 00:00:00", order_date: "2026-06-07", status: completed, gross_amount: 10.00}
+          - {order_id: F29, customer_id: 110, order_ts: "2026-05-28 10:00:00", order_date: "2026-05-28", status: completed, gross_amount: 10.00}
+          - {order_id: F30, customer_id: 110, order_ts: "2026-06-08 00:00:00", order_date: "2026-06-08", status: completed, gross_amount: 10.00}
+    expect:
+      rows:
+        - {customer_id: 101, completed_orders: 3, net_revenue: 30.00,  recency_days: 30.0,  r_score: 1,    f_score: 3,    m_score: 3,    rfm_segment: at_risk}
+        - {customer_id: 102, completed_orders: 2, net_revenue: 20.00,  recency_days: 28.5,  r_score: 1,    f_score: 2,    m_score: 1,    rfm_segment: hibernating}
+        - {customer_id: 103, completed_orders: 4, net_revenue: 40.00,  recency_days: 28.5,  r_score: 2,    f_score: 4,    m_score: 3,    rfm_segment: at_risk}
+        - {customer_id: 104, completed_orders: 1, net_revenue: 500.00, recency_days: 27.75, r_score: 2,    f_score: 1,    m_score: 5,    rfm_segment: hibernating}
+        - {customer_id: 105, completed_orders: 5, net_revenue: 50.00,  recency_days: 27.75, r_score: 3,    f_score: 5,    m_score: 4,    rfm_segment: loyal}
+        - {customer_id: 106, completed_orders: 2, net_revenue: 20.00,  recency_days: 27.0,  r_score: 3,    f_score: 2,    m_score: 2,    rfm_segment: needs_attention}
+        - {customer_id: 107, completed_orders: 1, net_revenue: 10.00,  recency_days: 26.0,  r_score: 4,    f_score: 1,    m_score: 1,    rfm_segment: new_or_occasional}
+        - {customer_id: 108, completed_orders: 4, net_revenue: 40.00,  recency_days: 25.0,  r_score: 4,    f_score: 4,    m_score: 4,    rfm_segment: champions}
+        - {customer_id: 109, completed_orders: 5, net_revenue: 50.00,  recency_days: 24.0,  r_score: 5,    f_score: 5,    m_score: 5,    rfm_segment: champions}
+        - {customer_id: 110, completed_orders: 2, net_revenue: 20.00,  recency_days: 23.0,  r_score: 5,    f_score: 3,    m_score: 2,    rfm_segment: needs_attention}
+        - {customer_id: 111, completed_orders: 0, net_revenue: 0.00,   recency_days: null,  r_score: null, f_score: null, m_score: null, rfm_segment: null}

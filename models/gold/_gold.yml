@@ -1,9 +1,121 @@
 version: 2
 
-# Gold: business-facing metrics. metric_registry is the only model that holds metric
-# logic; report models (rpt_*) read it and only reshape. Definitions: seeds/kpi_dictionary.csv.
+# Gold: business-facing metrics. Metric logic lives in two models, each rule once:
+# dim_customer (customer-level definitions: buyer flags, retention flags, RFM) and
+# metric_registry (every published number; it counts dim_customer's flags for the
+# customer KPIs). Report models (rpt_*) read metric_registry and only reshape.
+# What counts as a sale: macro is_sale(). Definitions: seeds/kpi_dictionary.csv.
 
 models:
+  - name: dim_customer
+    description: >
+      One row per real customer (kpi_base_customers: canonical account, D06 merged,
+      D10 test accounts out) with the customer-level definitions behind
+      retention_30d/60d/90d, repeat_purchase_rate and rfm_segments, as of var
+      as_of_date over the window history_start_date .. as_of_date. metric_registry
+      counts these flags; nothing else recomputes them. Reusable as an audience base:
+      RFM scores and segment, buyer flags, cohort month. Guests (D03) have no customer
+      and D04 orders are out of kpi_base_orders, so neither is visible here.
+    columns:
+      - name: customer_id
+        description: Canonical customer id (primary key).
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments: {to: ref('kpi_base_customers'), field: customer_id}
+      - name: signup_ts
+        description: Sign-up time, UTC (D07-corrected).
+        data_tests: [not_null]
+      - name: signup_cohort_month
+        description: First day of the UTC calendar month of signup_ts; the retention cohort.
+        data_tests: [not_null]
+      - name: signup_channel
+        description: Acquisition channel; a dimension of repeat_purchase_rate.
+        data_tests: [not_null]
+      - name: is_new_member
+        description: signup_ts on or after history_start_date 00:00 and before the window end (as_of_date + 1 day). Only new members are in a retention cohort.
+        data_tests: [not_null]
+      - name: is_observed_30d
+        description: New member with signup_ts + 30 days <= window end.
+        data_tests: [not_null]
+      - name: is_retained_30d
+        description: Observed for 30 days and a sale with order_ts - signup_ts in (0, 30] days; null when not observed.
+      - name: is_observed_60d
+        description: New member with signup_ts + 60 days <= window end.
+        data_tests: [not_null]
+      - name: is_retained_60d
+        description: Observed for 60 days and a sale with order_ts - signup_ts in (30, 60] days; null when not observed.
+      - name: is_observed_90d
+        description: New member with signup_ts + 90 days <= window end.
+        data_tests: [not_null]
+      - name: is_retained_90d
+        description: Observed for 90 days and a sale with order_ts - signup_ts in (60, 90] days; null when not observed.
+      - name: completed_orders
+        description: Sales (is_sale) dated history_start_date .. as_of_date, under the canonical customer; 0 for non-buyers.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: net_revenue
+        description: Summed gross_amount of those sales (USD); 0 for non-buyers. The M of RFM.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0}
+      - name: last_order_ts
+        description: order_ts of the last sale; null for non-buyers.
+      - name: is_buyer
+        description: completed_orders >= 1. The denominator population of repeat_purchase_rate and the RFM population.
+        data_tests: [not_null]
+      - name: is_repeat_buyer
+        description: completed_orders >= 2.
+        data_tests: [not_null]
+      - name: recency_days
+        description: Fractional days from last_order_ts to the window end (as_of_date + 1 day, 00:00 UTC); buyers only.
+        data_tests:
+          - not_null:
+              config:
+                where: is_buyer
+          - accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+      - name: r_score
+        description: Recency quintile 1-5 (5 = most recent); ceil(5 * rank / n), rank by ascending last_order_ts then customer_id. Buyers only.
+        data_tests:
+          - not_null:
+              config:
+                where: is_buyer
+          - accepted_range:
+              arguments: {min_value: 1, max_value: 5}
+      - name: f_score
+        description: Frequency quintile 1-5; rank by ascending completed_orders then customer_id. Buyers only.
+        data_tests:
+          - not_null:
+              config:
+                where: is_buyer
+          - accepted_range:
+              arguments: {min_value: 1, max_value: 5}
+      - name: m_score
+        description: Monetary quintile 1-5; rank by ascending net_revenue then customer_id. Buyers only; published, not used by rfm_segment.
+        data_tests:
+          - not_null:
+              config:
+                where: is_buyer
+          - accepted_range:
+              arguments: {min_value: 1, max_value: 5}
+      - name: rfm_segment
+        description: First matching rule on R and F - champions (R>=4, F>=4), at_risk (R<=2, F>=3), loyal (F>=4), new_or_occasional (R>=4, F<=2), hibernating (R<=2, F<=2), needs_attention (otherwise). Buyers only.
+        data_tests:
+          - not_null:
+              config:
+                where: is_buyer
+          - accepted_values:
+              arguments:
+                values: [champions, at_risk, loyal, new_or_occasional, hibernating, needs_attention]
+      - name: as_of_date
+        description: var as_of_date, the last day the snapshot counts.
+        data_tests: [not_null]
+
   - name: metric_registry
     description: >
       The measure registry: the single place where gold metric logic lives. Long format,

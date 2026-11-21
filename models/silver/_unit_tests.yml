@@ -233,3 +233,22 @@ unit_tests:
     expect:
       rows:
         - {customer_id: 1, signup_cohort_month: "2026-06-01", n_accounts: 2}
+
+  - name: kpi_base_customers_cohort_month_is_the_utc_month_of_the_corrected_signup
+    description: >
+      The retention cohort is the calendar month of signup_ts in UTC. One second
+      before midnight on the last day stays in that month (1); midnight starts the
+      next (2). D07: a local-time signup written as 2026-06-01 03:11:12 is
+      2026-05-31 20:11:12 UTC, so its cohort is May, not the June of the text (3).
+    model: kpi_base_customers
+    given:
+      - input: ref('stg_customers')
+        rows:
+          - {customer_id: 1, canonical_customer_id: 1, is_duplicate_account: false, is_test: false, signup_ts: "2026-05-31 23:59:59", signup_ts_as_written: "2026-05-31 23:59:59", is_signup_ts_shift_corrected: false}
+          - {customer_id: 2, canonical_customer_id: 2, is_duplicate_account: false, is_test: false, signup_ts: "2026-06-01 00:00:00", signup_ts_as_written: "2026-06-01 00:00:00", is_signup_ts_shift_corrected: false}
+          - {customer_id: 3, canonical_customer_id: 3, is_duplicate_account: false, is_test: false, signup_ts: "2026-05-31 20:11:12", signup_ts_as_written: "2026-06-01 03:11:12", is_signup_ts_shift_corrected: true}
+    expect:
+      rows:
+        - {customer_id: 1, signup_cohort_month: "2026-05-01"}
+        - {customer_id: 2, signup_cohort_month: "2026-06-01"}
+        - {customer_id: 3, signup_cohort_month: "2026-05-01"}
