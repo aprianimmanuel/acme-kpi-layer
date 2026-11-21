@@ -1,0 +1,175 @@
+version: 2
+
+# dbt unit tests (mock rows in, expected rows out) for the gold metric logic.
+# Written before the models and seen failing against a deliberately naive stub.
+# The vars registry_grains / registry_dimensions keep each test's output small:
+# a unit test compares every output row, so each test switches on only the grains
+# it is about. Run alone with: dbt test --select "test_type:unit,path:models/gold"
+
+unit_tests:
+
+  # ------------------------------------------------------------ order metrics
+  - name: metric_registry_counts_completed_orders_and_keeps_guests
+    description: >
+      net_revenue and completed_orders count only status = 'completed' orders, guests
+      included; refunded and cancelled orders are excluded (not subtracted); orders
+      outside [history_start_date, as_of_date] are ignored. AOV = revenue / orders.
+    model: metric_registry
+    overrides:
+      vars:
+        history_start_date: "2026-05-04"
+        as_of_date: "2026-05-04"
+        registry_grains: [all_time]
+        registry_dimensions: []
+    given:
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: O1, customer_id: 1,    source_customer_id: 1,    partner_id: 1, order_date: "2026-05-04", status: completed, gross_amount: 10.00, is_guest_order: false}
+          - {order_id: O2, customer_id: null, source_customer_id: null, partner_id: 1, order_date: "2026-05-04", status: completed, gross_amount: 20.00, is_guest_order: true}
+          - {order_id: O3, customer_id: 1,    source_customer_id: 1,    partner_id: 1, order_date: "2026-05-04", status: refunded,  gross_amount: 50.00, is_guest_order: false}
+          - {order_id: O4, customer_id: 2,    source_customer_id: 2,    partner_id: 1, order_date: "2026-05-04", status: cancelled, gross_amount: 70.00, is_guest_order: false}
+          - {order_id: O5, customer_id: 3,    source_customer_id: 3,    partner_id: 1, order_date: "2026-05-05", status: completed, gross_amount: 1000.00, is_guest_order: false}
+          - {order_id: O6, customer_id: 3,    source_customer_id: 3,    partner_id: 1, order_date: "2026-05-03", status: completed, gross_amount: 500.00, is_guest_order: false}
+    expect:
+      rows:
+        - {metric_id: net_revenue,         grain: all_time, period_start: "2026-05-04", period_end: "2026-05-04", dimension: all, dimension_value: all, value: 30.0, is_complete_period: true}
+        - {metric_id: completed_orders,    grain: all_time, period_start: "2026-05-04", period_end: "2026-05-04", dimension: all, dimension_value: all, value: 2.0,  is_complete_period: true}
+        - {metric_id: average_order_value, grain: all_time, period_start: "2026-05-04", period_end: "2026-05-04", dimension: all, dimension_value: all, value: 15.0, is_complete_period: true}
+
+  - name: metric_registry_aov_is_a_ratio_of_sums_per_period_and_partner
+    description: >
+      Each grain is computed from orders, not from finer grains: week AOV is week
+      revenue / week orders (32.0), not the mean of the daily AOVs (23.75). The
+      partner_id dimension splits the same numbers by partner. A week that runs past
+      as_of_date is published but marked incomplete.
+    model: metric_registry
+    overrides:
+      vars:
+        history_start_date: "2026-05-04"
+        as_of_date: "2026-05-05"
+        registry_grains: [day, week]
+        registry_dimensions: [partner_id]
+    given:
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: A1, customer_id: 1, partner_id: 1, order_date: "2026-05-04", status: completed, gross_amount: 10.00}
+          - {order_id: A2, customer_id: 1, partner_id: 1, order_date: "2026-05-05", status: completed, gross_amount: 30.00}
+          - {order_id: A3, customer_id: 2, partner_id: 1, order_date: "2026-05-05", status: completed, gross_amount: 30.00}
+          - {order_id: A4, customer_id: 3, partner_id: 1, order_date: "2026-05-05", status: completed, gross_amount: 30.00}
+          - {order_id: A5, customer_id: 4, partner_id: 2, order_date: "2026-05-05", status: completed, gross_amount: 60.00}
+    expect:
+      rows:
+        - {metric_id: net_revenue,         grain: day,  period_start: "2026-05-04", period_end: "2026-05-04", dimension: all,        dimension_value: all, value: 10.0,  is_complete_period: true}
+        - {metric_id: completed_orders,    grain: day,  period_start: "2026-05-04", period_end: "2026-05-04", dimension: all,        dimension_value: all, value: 1.0,   is_complete_period: true}
+        - {metric_id: average_order_value, grain: day,  period_start: "2026-05-04", period_end: "2026-05-04", dimension: all,        dimension_value: all, value: 10.0,  is_complete_period: true}
+        - {metric_id: net_revenue,         grain: day,  period_start: "2026-05-04", period_end: "2026-05-04", dimension: partner_id, dimension_value: "1", value: 10.0,  is_complete_period: true}
+        - {metric_id: completed_orders,    grain: day,  period_start: "2026-05-04", period_end: "2026-05-04", dimension: partner_id, dimension_value: "1", value: 1.0,   is_complete_period: true}
+        - {metric_id: average_order_value, grain: day,  period_start: "2026-05-04", period_end: "2026-05-04", dimension: partner_id, dimension_value: "1", value: 10.0,  is_complete_period: true}
+        - {metric_id: net_revenue,         grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: all,        dimension_value: all, value: 150.0, is_complete_period: true}
+        - {metric_id: completed_orders,    grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: all,        dimension_value: all, value: 4.0,   is_complete_period: true}
+        - {metric_id: average_order_value, grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: all,        dimension_value: all, value: 37.5,  is_complete_period: true}
+        - {metric_id: net_revenue,         grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: partner_id, dimension_value: "1", value: 90.0,  is_complete_period: true}
+        - {metric_id: completed_orders,    grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: partner_id, dimension_value: "1", value: 3.0,   is_complete_period: true}
+        - {metric_id: average_order_value, grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: partner_id, dimension_value: "1", value: 30.0,  is_complete_period: true}
+        - {metric_id: net_revenue,         grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: partner_id, dimension_value: "2", value: 60.0,  is_complete_period: true}
+        - {metric_id: completed_orders,    grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: partner_id, dimension_value: "2", value: 1.0,   is_complete_period: true}
+        - {metric_id: average_order_value, grain: day,  period_start: "2026-05-05", period_end: "2026-05-05", dimension: partner_id, dimension_value: "2", value: 60.0,  is_complete_period: true}
+        - {metric_id: net_revenue,         grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: all,        dimension_value: all, value: 160.0, is_complete_period: false}
+        - {metric_id: completed_orders,    grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: all,        dimension_value: all, value: 5.0,   is_complete_period: false}
+        - {metric_id: average_order_value, grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: all,        dimension_value: all, value: 32.0,  is_complete_period: false}
+        - {metric_id: net_revenue,         grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: partner_id, dimension_value: "1", value: 100.0, is_complete_period: false}
+        - {metric_id: completed_orders,    grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: partner_id, dimension_value: "1", value: 4.0,   is_complete_period: false}
+        - {metric_id: average_order_value, grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: partner_id, dimension_value: "1", value: 25.0,  is_complete_period: false}
+        - {metric_id: net_revenue,         grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: partner_id, dimension_value: "2", value: 60.0,  is_complete_period: false}
+        - {metric_id: completed_orders,    grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: partner_id, dimension_value: "2", value: 1.0,   is_complete_period: false}
+        - {metric_id: average_order_value, grain: week, period_start: "2026-05-04", period_end: "2026-05-10", dimension: partner_id, dimension_value: "2", value: 60.0,  is_complete_period: false}
+
+  - name: metric_registry_weeks_are_iso_and_months_are_calendar
+    description: >
+      Weeks run Monday to Sunday (ISO), months are calendar months, both keyed by
+      order_date in UTC. A period cut by the history start or as_of_date is marked
+      incomplete.
+    model: metric_registry
+    overrides:
+      vars:
+        history_start_date: "2026-06-28"
+        as_of_date: "2026-07-01"
+        registry_grains: [week, month]
+        registry_dimensions: []
+    given:
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: W1, customer_id: 1, partner_id: 1, order_date: "2026-06-28", status: completed, gross_amount: 5.00}
+          - {order_id: W2, customer_id: 1, partner_id: 1, order_date: "2026-06-29", status: completed, gross_amount: 7.00}
+          - {order_id: W3, customer_id: 1, partner_id: 1, order_date: "2026-07-01", status: completed, gross_amount: 11.00}
+    expect:
+      rows:
+        - {metric_id: net_revenue,         grain: week,  period_start: "2026-06-22", period_end: "2026-06-28", value: 5.0,  is_complete_period: false}
+        - {metric_id: completed_orders,    grain: week,  period_start: "2026-06-22", period_end: "2026-06-28", value: 1.0,  is_complete_period: false}
+        - {metric_id: average_order_value, grain: week,  period_start: "2026-06-22", period_end: "2026-06-28", value: 5.0,  is_complete_period: false}
+        - {metric_id: net_revenue,         grain: week,  period_start: "2026-06-29", period_end: "2026-07-05", value: 18.0, is_complete_period: false}
+        - {metric_id: completed_orders,    grain: week,  period_start: "2026-06-29", period_end: "2026-07-05", value: 2.0,  is_complete_period: false}
+        - {metric_id: average_order_value, grain: week,  period_start: "2026-06-29", period_end: "2026-07-05", value: 9.0,  is_complete_period: false}
+        - {metric_id: net_revenue,         grain: month, period_start: "2026-06-01", period_end: "2026-06-30", value: 12.0, is_complete_period: false}
+        - {metric_id: completed_orders,    grain: month, period_start: "2026-06-01", period_end: "2026-06-30", value: 2.0,  is_complete_period: false}
+        - {metric_id: average_order_value, grain: month, period_start: "2026-06-01", period_end: "2026-06-30", value: 6.0,  is_complete_period: false}
+        - {metric_id: net_revenue,         grain: month, period_start: "2026-07-01", period_end: "2026-07-31", value: 11.0, is_complete_period: false}
+        - {metric_id: completed_orders,    grain: month, period_start: "2026-07-01", period_end: "2026-07-31", value: 1.0,  is_complete_period: false}
+        - {metric_id: average_order_value, grain: month, period_start: "2026-07-01", period_end: "2026-07-31", value: 11.0, is_complete_period: false}
+
+  # ------------------------------------------------------------ active customers
+  - name: metric_registry_active_customers_30d_window_and_exclusions
+    description: >
+      Day d counts distinct customers with a completed order dated d-29 .. d (30 UTC
+      days, d included): an order on d-29 counts, one on d-30 does not. Guests,
+      refunded and cancelled orders never count; two orders of one customer count
+      once; orders after as_of_date are ignored. The series starts at
+      history_start_date + 29, the first day with a full window.
+    model: metric_registry
+    overrides:
+      vars:
+        history_start_date: "2026-05-31"
+        as_of_date: "2026-06-30"
+        registry_grains: []
+        registry_dimensions: []
+    given:
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: C1, customer_id: 1,    source_customer_id: 1,    partner_id: 1, order_date: "2026-05-31", status: completed, gross_amount: 9.00, is_guest_order: false}
+          - {order_id: C2, customer_id: 4,    source_customer_id: 4,    partner_id: 1, order_date: "2026-06-15", status: completed, gross_amount: 9.00, is_guest_order: false}
+          - {order_id: C3, customer_id: 4,    source_customer_id: 4,    partner_id: 2, order_date: "2026-06-15", status: completed, gross_amount: 9.00, is_guest_order: false}
+          - {order_id: C4, customer_id: 3,    source_customer_id: 3,    partner_id: 1, order_date: "2026-06-20", status: refunded,  gross_amount: 9.00, is_guest_order: false}
+          - {order_id: C5, customer_id: 5,    source_customer_id: 5,    partner_id: 1, order_date: "2026-06-20", status: cancelled, gross_amount: 9.00, is_guest_order: false}
+          - {order_id: C6, customer_id: null, source_customer_id: null, partner_id: 1, order_date: "2026-06-20", status: completed, gross_amount: 9.00, is_guest_order: true}
+          - {order_id: C7, customer_id: 2,    source_customer_id: 2,    partner_id: 1, order_date: "2026-06-30", status: completed, gross_amount: 9.00, is_guest_order: false}
+          - {order_id: C8, customer_id: 7,    source_customer_id: 7,    partner_id: 1, order_date: "2026-06-30", status: completed, gross_amount: 9.00, is_guest_order: false}
+          - {order_id: C9, customer_id: 8,    source_customer_id: 8,    partner_id: 1, order_date: "2026-07-01", status: completed, gross_amount: 9.00, is_guest_order: false}
+    expect:
+      rows:
+        - {metric_id: active_customers_30d, grain: rolling_30d, period_start: "2026-05-31", period_end: "2026-06-29", dimension: all, dimension_value: all, value: 2.0, is_complete_period: true}
+        - {metric_id: active_customers_30d, grain: rolling_30d, period_start: "2026-06-01", period_end: "2026-06-30", dimension: all, dimension_value: all, value: 3.0, is_complete_period: true}
+
+  - name: metric_registry_active_customers_counts_a_merged_duplicate_account_once
+    description: >
+      D06 with orders on both accounts: account 205 is a duplicate of 101 (same
+      normalised e-mail), and both placed completed orders. kpi_base_orders carries the
+      canonical id in customer_id (101 for both) and the exported id in
+      source_customer_id. The person counts once: 2 active customers, not 3.
+      (The real data has no orders on duplicate accounts, so only this test exercises it;
+      the mapping itself is tested by kpi_base_orders_excludes_test_accounts_and_bad_amounts.)
+    model: metric_registry
+    overrides:
+      vars:
+        history_start_date: "2026-06-01"
+        as_of_date: "2026-06-30"
+        registry_grains: []
+        registry_dimensions: []
+    given:
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: M1, customer_id: 101, source_customer_id: 101, partner_id: 1, order_date: "2026-06-10", status: completed, gross_amount: 9.00, is_guest_order: false}
+          - {order_id: M2, customer_id: 101, source_customer_id: 205, partner_id: 1, order_date: "2026-06-20", status: completed, gross_amount: 9.00, is_guest_order: false}
+          - {order_id: M3, customer_id: 300, source_customer_id: 300, partner_id: 1, order_date: "2026-06-25", status: completed, gross_amount: 9.00, is_guest_order: false}
+    expect:
+      rows:
+        - {metric_id: active_customers_30d, grain: rolling_30d, period_start: "2026-06-01", period_end: "2026-06-30", dimension: all, dimension_value: all, value: 2.0, is_complete_period: true}

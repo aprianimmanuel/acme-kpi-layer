@@ -1,0 +1,65 @@
+version: 2
+
+# Gold: business-facing metrics. metric_registry is the only model that holds metric
+# logic; report models (rpt_*) read it and only reshape. Definitions: seeds/kpi_dictionary.csv.
+
+models:
+  - name: metric_registry
+    description: >
+      The measure registry: the single place where gold metric logic lives. Long format,
+      one row per (metric_id, grain, period, dimension value). net_revenue,
+      completed_orders and average_order_value come at grains day, week (ISO, Mon-Sun),
+      month and all_time, overall (dimension 'all') and by partner_id;
+      active_customers_30d comes at grain rolling_30d, one row per day d from
+      history_start_date + 29 to as_of_date, counting the window d-29 .. d. Reads
+      kpi_base_orders only. Var-driven: history_start_date, as_of_date (default
+      2026-11-01, last day of history), registry_grains, registry_dimensions.
+    columns:
+      - name: registry_key
+        description: metric_id|grain|period_start|dimension|dimension_value; the grain of the table.
+        data_tests: [unique, not_null]
+      - name: metric_id
+        description: Metric, as in seeds/kpi_dictionary.csv.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [net_revenue, completed_orders, average_order_value, active_customers_30d]
+          - relationships:
+              arguments: {to: ref('kpi_dictionary'), field: metric_id}
+      - name: grain
+        description: day, week, month, all_time (calendar periods of order_date, UTC) or rolling_30d (30 days ending on period_end).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [day, week, month, all_time, rolling_30d]
+      - name: period_start
+        description: First day of the period (inclusive).
+        data_tests: [not_null]
+      - name: period_end
+        description: Last day of the period (inclusive). For rolling_30d, the as-of day.
+        data_tests: [not_null]
+      - name: dimension
+        description: "'all' for the overall figure, otherwise the column the value is split by (partner_id)."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [all, partner_id]
+      - name: dimension_value
+        description: "'all', or the partner_id as text."
+        data_tests: [not_null]
+      - name: value
+        description: The metric value. USD for net_revenue and average_order_value, counts otherwise.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0}
+          - accepted_range:
+              arguments: {min_value: 0, inclusive: false}
+              config:
+                where: "metric_id = 'average_order_value'"
+      - name: is_complete_period
+        description: True when the whole period lies inside history_start_date .. as_of_date (edge weeks and months are partial).
+        data_tests: [not_null]

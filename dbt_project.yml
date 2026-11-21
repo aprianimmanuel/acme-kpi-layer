@@ -25,6 +25,15 @@ vars:
   # D08: an event is "late" when its time is this far behind the latest event
   # that arrived before it (event_id = arrival order). Normal lag is under 2 minutes.
   late_arrival_threshold_minutes: 60
+  # Gold reporting window (generator config `history`, both ends inclusive). as_of_date is
+  # the last day any gold metric counts; active_customers_30d is published for every day
+  # from history_start_date + 29 to as_of_date.
+  history_start_date: "2026-04-27"
+  as_of_date: "2026-11-01"
+  # Calendar grains and extra dimensions metric_registry publishes for the order metrics
+  # (net_revenue, completed_orders, average_order_value). The 'all' dimension is always there.
+  registry_grains: [day, week, month, all_time]
+  registry_dimensions: [partner_id]
 
 models:
   acme_kpi_layer:
