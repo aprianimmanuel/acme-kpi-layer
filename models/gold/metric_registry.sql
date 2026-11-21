@@ -1,5 +1,6 @@
 {#
-  metric_registry: the ONE place where gold metric logic lives.
+  metric_registry: every published gold number, and the ONE place where period and
+  cohort logic lives.
 
   Long format, one row per (metric_id, grain, period, dimension value). Every report
   model reads its numbers from here and does no arithmetic of its own, so a definition
@@ -11,10 +12,16 @@
     average_order_value   net_revenue / completed_orders        same grains (ratio of sums)
     active_customers_30d  distinct canonical customers with a   rolling_30d: one row per day,
                           sale dated d-29 .. d (guests out)     window ending on that day
+    retention_30d/60d/90d retained / observed new members       cohort_month (signup month), all
+    repeat_purchase_rate  repeat buyers / buyers                all_time, all + signup_channel
+    rfm_segments          buyers per RFM segment                all_time, rfm_segment + all
 
-  Reads kpi_base_orders only (D01 re-sends, D04 non-positive completed amounts and D10
-  test accounts are already out; D03 guest orders are in with customer_id null;
-  customer_id is canonical, D06). Window: var history_start_date .. var as_of_date.
+  The order metrics read kpi_base_orders (D01 re-sends, D04 non-positive completed
+  amounts and D10 test accounts are already out; D03 guest orders are in with
+  customer_id null; customer_id is canonical, D06). A sale is macro is_sale().
+  The customer metrics count the flags of dim_customer, which holds the customer-level
+  rules (who is a new member, observed, retained, a buyer, in which RFM segment).
+  Window: var history_start_date .. var as_of_date.
 #}
 
 {%- set grains = var('registry_grains') -%}
@@ -22,6 +29,7 @@
 {%- set history_start = "date '" ~ var('history_start_date') ~ "'" -%}
 {%- set as_of = "date '" ~ var('as_of_date') ~ "'" -%}
 {%- set active_window_days = 30 -%}
+{%- set retention_days = [30, 60, 90] -%}
 
 {%- set period_bounds = {
     'day':      ('order_date', 'order_date'),
@@ -163,10 +171,103 @@ active_customer_metrics as (
     group by d.as_of_day
 ),
 
-all_metrics as (
-    select * from order_metrics
+-- ============================================================ customer KPIs
+-- dim_customer holds the customer-level rules (new member, observed, retained, buyer,
+-- repeat buyer, RFM segment). Here they are only counted. Each block groups by a
+-- column (never by nothing), so no customers means no row.
+customers as (
+    select * from {{ ref('dim_customer') }}
+),
+
+-- retention_30d/60d/90d: retained / observed new members per signup cohort month;
+-- no row for a cohort without an observed member. Not fully observed: incomplete.
+retention_metrics as (
+    {%- for n in retention_days %}
+    select
+        'retention_{{ n }}d'                                          as metric_id,
+        'cohort_month'                                               as grain,
+        signup_cohort_month                                          as period_start,
+        last_day(signup_cohort_month)                                as period_end,
+        'all'                                                        as dimension,
+        'all'                                                        as dimension_value,
+        cast(count(*) filter (where is_retained_{{ n }}d) as double)
+            / count(*) filter (where is_observed_{{ n }}d)            as value,
+        count(*) filter (where is_observed_{{ n }}d) = count(*)      as is_fully_observed
+    from customers
+    where is_new_member
+    group by signup_cohort_month
+    having count(*) filter (where is_observed_{{ n }}d) > 0
+    {%- if not loop.last %}
+
     union all
-    select * from active_customer_metrics
+    {% endif %}
+    {%- endfor %}
+),
+
+-- repeat_purchase_rate: repeat buyers / buyers, whole window; overall and by channel
+repeat_metrics as (
+    select
+        'repeat_purchase_rate'                                       as metric_id,
+        'all_time'                                                   as grain,
+        {{ history_start }}                                          as period_start,
+        {{ as_of }}                                                  as period_end,
+        'all'                                                        as dimension,
+        'all'                                                        as dimension_value,
+        cast(count(*) filter (where is_repeat_buyer) as double) / count(*) as value,
+        true                                                         as is_fully_observed
+    from customers
+    where is_buyer
+    group by is_buyer
+
+    union all
+
+    select
+        'repeat_purchase_rate', 'all_time', {{ history_start }}, {{ as_of }},
+        'signup_channel', signup_channel,
+        cast(count(*) filter (where is_repeat_buyer) as double) / count(*),
+        true
+    from customers
+    where is_buyer
+    group by signup_channel
+),
+
+-- rfm_segments: buyers per segment, and all buyers
+rfm_metrics as (
+    select
+        'rfm_segments'                                               as metric_id,
+        'all_time'                                                   as grain,
+        {{ history_start }}                                          as period_start,
+        {{ as_of }}                                                  as period_end,
+        'rfm_segment'                                                as dimension,
+        rfm_segment                                                  as dimension_value,
+        cast(count(*) as double)                                     as value,
+        true                                                         as is_fully_observed
+    from customers
+    where is_buyer
+    group by rfm_segment
+
+    union all
+
+    select
+        'rfm_segments', 'all_time', {{ history_start }}, {{ as_of }},
+        'all', 'all',
+        cast(count(*) as double),
+        true
+    from customers
+    where is_buyer
+    group by is_buyer
+),
+
+all_metrics as (
+    select *, true as is_fully_observed from order_metrics
+    union all
+    select *, true as is_fully_observed from active_customer_metrics
+    union all
+    select * from retention_metrics
+    union all
+    select * from repeat_metrics
+    union all
+    select * from rfm_metrics
 )
 
 select
@@ -179,5 +280,6 @@ select
     dimension,
     dimension_value,
     value,
-    period_start >= {{ history_start }} and period_end <= {{ as_of }}  as is_complete_period
+    period_start >= {{ history_start }} and period_end <= {{ as_of }}
+        and is_fully_observed                                          as is_complete_period
 from all_metrics

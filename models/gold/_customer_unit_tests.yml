@@ -189,3 +189,107 @@ unit_tests:
         - {customer_id: 109, completed_orders: 5, net_revenue: 50.00,  recency_days: 24.0,  r_score: 5,    f_score: 5,    m_score: 5,    rfm_segment: champions}
         - {customer_id: 110, completed_orders: 2, net_revenue: 20.00,  recency_days: 23.0,  r_score: 5,    f_score: 3,    m_score: 2,    rfm_segment: needs_attention}
         - {customer_id: 111, completed_orders: 0, net_revenue: 0.00,   recency_days: null,  r_score: null, f_score: null, m_score: null, rfm_segment: null}
+
+  # ------------------------------------------------------------ registry: customer KPIs
+  # The registry only counts dim_customer flags. A 28-day window (February) keeps
+  # active_customers_30d out of the output (it starts at history_start_date + 29).
+  - name: metric_registry_retention_is_a_share_of_observed_new_members_by_cohort
+    description: >
+      retention_dN per signup cohort month = retained / observed new members. Cohort
+      2026-02 has 4 new members, all observed for 30 days (3 retained: 0.75, complete)
+      and 2 observed for 60 days (1 retained: 0.5, incomplete because 2 members are not
+      observed yet). Nobody is observed for 90 days, so there is no retention_90d row.
+      The existing member (cohort 2026-01, not new) is in no cohort.
+    model: metric_registry
+    overrides:
+      vars:
+        history_start_date: "2026-02-01"
+        as_of_date: "2026-02-28"
+        registry_grains: []
+        registry_dimensions: []
+    given:
+      - input: ref('kpi_base_orders')
+        rows: []
+      - input: ref('dim_customer')
+        rows:
+          - {customer_id: 1, signup_cohort_month: "2026-02-01", signup_channel: email, is_new_member: true,  is_observed_30d: true,  is_retained_30d: true,  is_observed_60d: true,  is_retained_60d: false, is_observed_90d: false, is_retained_90d: null, is_buyer: false, is_repeat_buyer: false, rfm_segment: null}
+          - {customer_id: 2, signup_cohort_month: "2026-02-01", signup_channel: email, is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: true,  is_retained_60d: true,  is_observed_90d: false, is_retained_90d: null, is_buyer: false, is_repeat_buyer: false, rfm_segment: null}
+          - {customer_id: 3, signup_cohort_month: "2026-02-01", signup_channel: email, is_new_member: true,  is_observed_30d: true,  is_retained_30d: true,  is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null, is_buyer: false, is_repeat_buyer: false, rfm_segment: null}
+          - {customer_id: 4, signup_cohort_month: "2026-02-01", signup_channel: email, is_new_member: true,  is_observed_30d: true,  is_retained_30d: true,  is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null, is_buyer: false, is_repeat_buyer: false, rfm_segment: null}
+          - {customer_id: 5, signup_cohort_month: "2026-01-01", signup_channel: email, is_new_member: false, is_observed_30d: false, is_retained_30d: null,  is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null, is_buyer: false, is_repeat_buyer: false, rfm_segment: null}
+    expect:
+      rows:
+        - {metric_id: retention_30d, grain: cohort_month, period_start: "2026-02-01", period_end: "2026-02-28", dimension: all, dimension_value: all, value: 0.75, is_complete_period: true}
+        - {metric_id: retention_60d, grain: cohort_month, period_start: "2026-02-01", period_end: "2026-02-28", dimension: all, dimension_value: all, value: 0.5,  is_complete_period: false}
+
+  - name: metric_registry_repeat_purchase_rate_and_rfm_segments_count_buyers_only
+    description: >
+      repeat_purchase_rate = repeat buyers / buyers, overall (3 of 4) and by
+      signup_channel (email 1 of 2, organic 2 of 2); the two non-buyers are in neither
+      count. rfm_segments = buyers per segment, plus all buyers (dimension 'all');
+      non-buyers have no segment and are not counted.
+    model: metric_registry
+    overrides:
+      vars:
+        history_start_date: "2026-02-01"
+        as_of_date: "2026-02-28"
+        registry_grains: []
+        registry_dimensions: []
+    given:
+      - input: ref('kpi_base_orders')
+        rows: []
+      - input: ref('dim_customer')
+        rows:
+          - {customer_id: 11, signup_cohort_month: "2025-06-01", signup_channel: email,   is_new_member: false, is_observed_30d: false, is_observed_60d: false, is_observed_90d: false, is_buyer: true,  is_repeat_buyer: true,  rfm_segment: champions}
+          - {customer_id: 12, signup_cohort_month: "2025-06-01", signup_channel: email,   is_new_member: false, is_observed_30d: false, is_observed_60d: false, is_observed_90d: false, is_buyer: true,  is_repeat_buyer: false, rfm_segment: hibernating}
+          - {customer_id: 13, signup_cohort_month: "2025-06-01", signup_channel: organic, is_new_member: false, is_observed_30d: false, is_observed_60d: false, is_observed_90d: false, is_buyer: true,  is_repeat_buyer: true,  rfm_segment: champions}
+          - {customer_id: 14, signup_cohort_month: "2025-06-01", signup_channel: organic, is_new_member: false, is_observed_30d: false, is_observed_60d: false, is_observed_90d: false, is_buyer: true,  is_repeat_buyer: true,  rfm_segment: at_risk}
+          - {customer_id: 15, signup_cohort_month: "2025-06-01", signup_channel: email,   is_new_member: false, is_observed_30d: false, is_observed_60d: false, is_observed_90d: false, is_buyer: false, is_repeat_buyer: false, rfm_segment: null}
+          - {customer_id: 16, signup_cohort_month: "2025-06-01", signup_channel: organic, is_new_member: false, is_observed_30d: false, is_observed_60d: false, is_observed_90d: false, is_buyer: false, is_repeat_buyer: false, rfm_segment: null}
+    expect:
+      rows:
+        - {metric_id: repeat_purchase_rate, grain: all_time, period_start: "2026-02-01", period_end: "2026-02-28", dimension: all,            dimension_value: all,         value: 0.75, is_complete_period: true}
+        - {metric_id: repeat_purchase_rate, grain: all_time, period_start: "2026-02-01", period_end: "2026-02-28", dimension: signup_channel, dimension_value: email,       value: 0.5,  is_complete_period: true}
+        - {metric_id: repeat_purchase_rate, grain: all_time, period_start: "2026-02-01", period_end: "2026-02-28", dimension: signup_channel, dimension_value: organic,     value: 1.0,  is_complete_period: true}
+        - {metric_id: rfm_segments,         grain: all_time, period_start: "2026-02-01", period_end: "2026-02-28", dimension: all,            dimension_value: all,         value: 4.0,  is_complete_period: true}
+        - {metric_id: rfm_segments,         grain: all_time, period_start: "2026-02-01", period_end: "2026-02-28", dimension: rfm_segment,    dimension_value: champions,   value: 2.0,  is_complete_period: true}
+        - {metric_id: rfm_segments,         grain: all_time, period_start: "2026-02-01", period_end: "2026-02-28", dimension: rfm_segment,    dimension_value: hibernating, value: 1.0,  is_complete_period: true}
+        - {metric_id: rfm_segments,         grain: all_time, period_start: "2026-02-01", period_end: "2026-02-28", dimension: rfm_segment,    dimension_value: at_risk,     value: 1.0,  is_complete_period: true}
+
+  # ------------------------------------------------------------ report models
+  - name: rpt_retention_cohorts_pivots_the_cohort_rows
+    description: >
+      One row per signup cohort month with retention_30d/60d/90d side by side and the
+      registry's is_complete_period of each cell. A cohort not observed for 60 or 90
+      days yet has nulls there. Rows of other metrics and grains are ignored.
+    model: rpt_retention_cohorts
+    given:
+      - input: ref('metric_registry')
+        rows:
+          - {metric_id: retention_30d,        grain: cohort_month, period_start: "2026-05-01", period_end: "2026-05-31", dimension: all, dimension_value: all, value: 0.38, is_complete_period: true}
+          - {metric_id: retention_60d,        grain: cohort_month, period_start: "2026-05-01", period_end: "2026-05-31", dimension: all, dimension_value: all, value: 0.21, is_complete_period: true}
+          - {metric_id: retention_90d,        grain: cohort_month, period_start: "2026-05-01", period_end: "2026-05-31", dimension: all, dimension_value: all, value: 0.23, is_complete_period: false}
+          - {metric_id: retention_30d,        grain: cohort_month, period_start: "2026-10-01", period_end: "2026-10-31", dimension: all, dimension_value: all, value: 0.33, is_complete_period: false}
+          - {metric_id: net_revenue,          grain: month,        period_start: "2026-05-01", period_end: "2026-05-31", dimension: all, dimension_value: all, value: 999.0, is_complete_period: true}
+          - {metric_id: repeat_purchase_rate, grain: all_time,     period_start: "2026-04-27", period_end: "2026-11-01", dimension: all, dimension_value: all, value: 0.7,  is_complete_period: true}
+    expect:
+      rows:
+        - {cohort_month: "2026-05-01", retention_30d: 0.38, retention_60d: 0.21, retention_90d: 0.23, is_complete_30d: true,  is_complete_60d: true, is_complete_90d: false}
+        - {cohort_month: "2026-10-01", retention_30d: 0.33, retention_60d: null, retention_90d: null, is_complete_30d: false, is_complete_60d: null, is_complete_90d: null}
+
+  - name: rpt_rfm_segments_lists_segment_sizes_with_the_buyer_total
+    description: >
+      One row per RFM segment from the registry's rfm_segments rows, with the 'all'
+      row (all buyers) alongside and the as-of day. Other metrics are ignored.
+    model: rpt_rfm_segments
+    given:
+      - input: ref('metric_registry')
+        rows:
+          - {metric_id: rfm_segments,         grain: all_time, period_start: "2026-04-27", period_end: "2026-11-01", dimension: rfm_segment,    dimension_value: champions, value: 6.0}
+          - {metric_id: rfm_segments,         grain: all_time, period_start: "2026-04-27", period_end: "2026-11-01", dimension: rfm_segment,    dimension_value: at_risk,   value: 4.0}
+          - {metric_id: rfm_segments,         grain: all_time, period_start: "2026-04-27", period_end: "2026-11-01", dimension: all,            dimension_value: all,       value: 10.0}
+          - {metric_id: repeat_purchase_rate, grain: all_time, period_start: "2026-04-27", period_end: "2026-11-01", dimension: signup_channel, dimension_value: email,     value: 0.5}
+    expect:
+      rows:
+        - {rfm_segment: champions, customers: 6.0, buyers: 10.0, as_of_date: "2026-11-01"}
+        - {rfm_segment: at_risk,   customers: 4.0, buyers: 10.0, as_of_date: "2026-11-01"}

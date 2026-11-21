@@ -118,14 +118,18 @@ models:
 
   - name: metric_registry
     description: >
-      The measure registry: the single place where gold metric logic lives. Long format,
-      one row per (metric_id, grain, period, dimension value). net_revenue,
-      completed_orders and average_order_value come at grains day, week (ISO, Mon-Sun),
-      month and all_time, overall (dimension 'all') and by partner_id;
-      active_customers_30d comes at grain rolling_30d, one row per day d from
-      history_start_date + 29 to as_of_date, counting the window d-29 .. d. Reads
-      kpi_base_orders only. Var-driven: history_start_date, as_of_date (default
-      2026-11-01, last day of history), registry_grains, registry_dimensions.
+      The measure registry: every published gold number, and the only place where
+      period and cohort logic lives. Long format, one row per (metric_id, grain,
+      period, dimension value). net_revenue, completed_orders and average_order_value
+      come at grains day, week (ISO, Mon-Sun), month and all_time, overall (dimension
+      'all') and by partner_id; active_customers_30d comes at grain rolling_30d, one
+      row per day d from history_start_date + 29 to as_of_date, counting the window
+      d-29 .. d. retention_30d/60d/90d come at grain cohort_month (one row per signup
+      month with an observed member); repeat_purchase_rate at all_time, overall and by
+      signup_channel; rfm_segments at all_time, by rfm_segment and in total. The order
+      metrics read kpi_base_orders; the customer metrics count dim_customer flags.
+      Var-driven: history_start_date, as_of_date (default 2026-11-01, last day of
+      history), registry_grains, registry_dimensions.
     columns:
       - name: registry_key
         description: metric_id|grain|period_start|dimension|dimension_value; the grain of the table.
@@ -136,16 +140,28 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: [net_revenue, completed_orders, average_order_value, active_customers_30d]
+                values:
+                  - net_revenue
+                  - completed_orders
+                  - average_order_value
+                  - active_customers_30d
+                  - retention_30d
+                  - retention_60d
+                  - retention_90d
+                  - repeat_purchase_rate
+                  - rfm_segments
           - relationships:
               arguments: {to: ref('kpi_dictionary'), field: metric_id}
       - name: grain
-        description: day, week, month, all_time (calendar periods of order_date, UTC) or rolling_30d (30 days ending on period_end).
+        description: >
+          day, week, month, all_time (calendar periods of order_date, UTC), rolling_30d
+          (30 days ending on period_end) or cohort_month (signup cohort: the calendar
+          month of signup_ts, UTC).
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: [day, week, month, all_time, rolling_30d]
+                values: [day, week, month, all_time, rolling_30d, cohort_month]
       - name: period_start
         description: First day of the period (inclusive).
         data_tests: [not_null]
@@ -153,17 +169,26 @@ models:
         description: Last day of the period (inclusive). For rolling_30d, the as-of day.
         data_tests: [not_null]
       - name: dimension
-        description: "'all' for the overall figure, otherwise the column the value is split by (partner_id)."
+        description: "'all' for the overall figure, otherwise the column the value is split by (partner_id, signup_channel, rfm_segment)."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: [all, partner_id]
+                values: [all, partner_id, signup_channel, rfm_segment]
       - name: dimension_value
-        description: "'all', or the partner_id as text."
-        data_tests: [not_null]
+        description: "'all', or the value of the dimension as text (a partner_id, a signup channel, an RFM segment)."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [champions, at_risk, loyal, new_or_occasional, hibernating, needs_attention]
+              config:
+                where: "dimension = 'rfm_segment'"
       - name: value
-        description: The metric value. USD for net_revenue and average_order_value, counts otherwise.
+        description: >
+          The metric value. USD for net_revenue and average_order_value; a share 0..1
+          for retention_30d/60d/90d and repeat_purchase_rate (unrounded); counts
+          otherwise (customers for active_customers_30d and rfm_segments).
         data_tests:
           - not_null
           - accepted_range:
@@ -172,8 +197,19 @@ models:
               arguments: {min_value: 0, inclusive: false}
               config:
                 where: "metric_id = 'average_order_value'"
+          - accepted_range:
+              arguments: {min_value: 0, max_value: 1}
+              config:
+                where: "metric_id in ('retention_30d', 'retention_60d', 'retention_90d', 'repeat_purchase_rate')"
+          - accepted_range:
+              arguments: {min_value: 1}
+              config:
+                where: "metric_id = 'rfm_segments'"
       - name: is_complete_period
-        description: True when the whole period lies inside history_start_date .. as_of_date (edge weeks and months are partial).
+        description: >
+          True when the whole period lies inside history_start_date .. as_of_date (edge
+          weeks and months are partial) and, for retention, every new member of the
+          cohort is observed for the N days (a cohort still filling up is partial).
         data_tests: [not_null]
 
   - name: rpt_executive_weekly
@@ -253,3 +289,65 @@ models:
                 where: "report_date >= date '{{ var('history_start_date') }}' + 29"
           - accepted_range:
               arguments: {min_value: 0}
+
+  - name: rpt_retention_cohorts
+    description: >
+      Retention by signup cohort, one row per cohort month with retention_30d, 60d and
+      90d side by side. Reads metric_registry only and does no arithmetic (make guard
+      enforces it). A cohort not observed for 60 or 90 days yet has nulls there;
+      is_complete_* marks cells whose cohort is cut by the history start or not fully
+      observed.
+    columns:
+      - name: cohort_month
+        description: First day of the signup month (UTC).
+        data_tests: [unique, not_null]
+      - name: retention_30d
+        description: Share of observed new members with a completed order in (0, 30] days after sign-up.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 0, max_value: 1}
+      - name: retention_60d
+        description: Same for (30, 60] days; null while no member of the cohort is observed for 60 days.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0, max_value: 1}
+      - name: retention_90d
+        description: Same for (60, 90] days; null while no member of the cohort is observed for 90 days.
+        data_tests:
+          - accepted_range:
+              arguments: {min_value: 0, max_value: 1}
+      - name: is_complete_30d
+        description: Registry is_complete_period of the retention_30d cell.
+        data_tests: [not_null]
+      - name: is_complete_60d
+        description: Registry is_complete_period of the retention_60d cell; null with no value.
+      - name: is_complete_90d
+        description: Registry is_complete_period of the retention_90d cell; null with no value.
+
+  - name: rpt_rfm_segments
+    description: >
+      RFM segment sizes, one row per segment, with the number of all buyers alongside.
+      Reads metric_registry only and does no arithmetic (make guard enforces it). The
+      customer-level segment, for audience lists, is dim_customer.rfm_segment.
+    columns:
+      - name: rfm_segment
+        description: Segment name.
+        data_tests:
+          - unique
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [champions, at_risk, loyal, new_or_occasional, hibernating, needs_attention]
+      - name: customers
+        description: Buyers in the segment.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: {min_value: 1}
+      - name: buyers
+        description: All buyers (customers with >= 1 completed order in the window); the segments add up to it.
+        data_tests: [not_null]
+      - name: as_of_date
+        description: The last day the snapshot counts (var as_of_date).
+        data_tests: [not_null]

@@ -22,6 +22,8 @@ unit_tests:
         registry_grains: [all_time]
         registry_dimensions: []
     given:
+      - input: ref('dim_customer')  # customer KPIs: not under test here
+        rows: []
       - input: ref('kpi_base_orders')
         rows:
           - {order_id: O1, customer_id: 1,    source_customer_id: 1,    partner_id: 1, order_date: "2026-05-04", status: completed, gross_amount: 10.00, is_guest_order: false}
@@ -50,6 +52,8 @@ unit_tests:
         registry_grains: [day, week]
         registry_dimensions: [partner_id]
     given:
+      - input: ref('dim_customer')  # customer KPIs: not under test here
+        rows: []
       - input: ref('kpi_base_orders')
         rows:
           - {order_id: A1, customer_id: 1, partner_id: 1, order_date: "2026-05-04", status: completed, gross_amount: 10.00}
@@ -97,6 +101,8 @@ unit_tests:
         registry_grains: [week, month]
         registry_dimensions: []
     given:
+      - input: ref('dim_customer')  # customer KPIs: not under test here
+        rows: []
       - input: ref('kpi_base_orders')
         rows:
           - {order_id: W1, customer_id: 1, partner_id: 1, order_date: "2026-06-28", status: completed, gross_amount: 5.00}
@@ -133,6 +139,8 @@ unit_tests:
         registry_grains: []
         registry_dimensions: []
     given:
+      - input: ref('dim_customer')  # customer KPIs: not under test here
+        rows: []
       - input: ref('kpi_base_orders')
         rows:
           - {order_id: C1, customer_id: 1,    source_customer_id: 1,    partner_id: 1, order_date: "2026-05-31", status: completed, gross_amount: 9.00, is_guest_order: false}
@@ -165,6 +173,8 @@ unit_tests:
         registry_grains: []
         registry_dimensions: []
     given:
+      - input: ref('dim_customer')  # customer KPIs: not under test here
+        rows: []
       - input: ref('kpi_base_orders')
         rows:
           - {order_id: M1, customer_id: 101, source_customer_id: 101, partner_id: 1, order_date: "2026-06-10", status: completed, gross_amount: 9.00, is_guest_order: false}
