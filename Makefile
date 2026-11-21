@@ -1,4 +1,4 @@
-.PHONY: setup debug build test docs qa scan clean help
+.PHONY: setup debug build test docs qa scan guard clean help
 
 DBT ?= DBT_PROFILES_DIR=. uv run dbt
 DENYLIST ?= $(HOME)/Documents/Project/side-hustle/.denylist-private.txt
@@ -9,8 +9,9 @@ help:
 	@echo "make build  dbt build"
 	@echo "make test   dbt test"
 	@echo "make docs   dbt docs generate"
-	@echo "make qa     parse + build + test"
+	@echo "make qa     guard + parse + build + test"
 	@echo "make scan   grep repo for denylisted words"
+	@echo "make guard  fail if a model reads the defect manifest (tests only)"
 	@echo "make clean  dbt clean and remove the local DuckDB file"
 
 setup:
@@ -43,7 +44,13 @@ scan:
 	  echo "SCAN FAILED: denylisted term found in the files listed above"; exit 1; \
 	else echo "scan clean"; fi
 
-qa:
+# The defect manifest is the answer key: only tests may read it.
+guard:
+	@if grep -rnE 'defects_manifest|truth_path|reconcile_with_manifest' models/ ; then \
+	  echo "GUARD FAILED: a model refers to the defect manifest"; exit 1; \
+	else echo "guard ok: no model reads the defect manifest"; fi
+
+qa: guard
 	$(DBT) parse
 	$(DBT) build
 	$(DBT) test

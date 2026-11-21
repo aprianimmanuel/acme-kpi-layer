@@ -1,6 +1,6 @@
 # acme-kpi-layer
 
-> **Skeleton, KPI models not built yet.** This repo currently holds the dbt scaffold only.
+> **Work in progress.** Bronze and silver are built and tested (all 12 planted data defects handled and reconciled); gold KPI models come next.
 
 A dbt-core + DuckDB KPI layer on top of the synthetic loyalty dataset from `acme-rewards-data`: one definition per metric, tested.
 
@@ -15,7 +15,7 @@ cd ../acme-rewards-data && uv sync && make gen
 # 2. here
 cd ../acme-kpi-layer
 uv sync
-make build    # dbt build into data/acme.duckdb
+make build    # dbt build into data/acme.duckdb: seeds, models, data tests, unit tests (~7 s)
 ```
 
 Two folders are read from the sibling data repo, both overridable by environment variable:
@@ -29,12 +29,17 @@ Two folders are read from the sibling data repo, both overridable by environment
 
 | Path | Purpose |
 |---|---|
-| `models/bronze/_sources.yml` | the 11 generator tables as dbt sources (`source('bronze', ...)`) |
-| `models/silver`, `gold` | layers |
+| `seeds/kpi_dictionary.csv` | KPI dictionary: meaning, formula, grain, owner, status per metric |
+| `models/bronze` | the 11 generator tables as dbt sources plus one `brz_<table>` view each |
+| `models/silver` | `stg_*` (typed, cleaned, flagged), `quarantine_*`, defect reports, `kpi_base_*` |
+| `models/gold` | KPI models (next step) |
+| `tests/reconciliation` | per defect: our rule-based detections = the generator's manifest, row for row |
+| `tests/completeness` | nothing dropped silently between bronze, staging, quarantine and KPI base |
+| `docs/defect-handling.md` | defect-to-handling table and architecture note |
 | `macros/bronze_parquet.sql` | ad hoc helper: `{{ bronze_parquet('orders') }}` in `dbt show` |
 | `profiles.yml` | DuckDB profile, file at `data/acme.duckdb` (gitignored) |
 
-`make help` lists all targets. `make scan` is a local confidentiality check against a denylist kept outside the repo; it skips `.git/`, `.venv/`, `logs/` and `target/`.
+`make help` lists all targets. `make scan` is a local confidentiality check against a denylist kept outside the repo; it skips `.git/`, `.venv/`, `logs/` and `target/`. `make guard` fails if any model refers to the defect manifest (only tests may read it).
 
 ## Publishing rules
 
