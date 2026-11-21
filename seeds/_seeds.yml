@@ -5,7 +5,8 @@ seeds:
     description: >
       The KPI dictionary, written before any KPI model. One row per metric with its
       business meaning, formula, grain, owning team (role names, invented) and status.
-      `planned` metrics are built in the gold layer; `deferred` ones are not built yet.
+      `live` metrics are built in gold (models/gold/metric_registry.sql) and reconciled;
+      `planned` ones are next; `deferred` ones are not built yet.
     config:
       column_types:
         metric_id: varchar
@@ -35,9 +36,9 @@ seeds:
         description: Owning team, as a role name (invented).
         data_tests: [not_null]
       - name: status
-        description: planned (to be built in gold) or deferred (not built yet).
+        description: live (built in gold and reconciled), planned (to be built in gold) or deferred (not built yet).
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: [planned, deferred]
+                values: [live, planned, deferred]
