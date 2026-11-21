@@ -14,7 +14,7 @@ help:
 	@echo "make lint   ruff check + format check (scripts/, tests_py/)"
 	@echo "make pytest pytest for scripts/"
 	@echo "make scan   grep repo for denylisted words"
-	@echo "make guard  fail if a model reads the defect manifest, or a report model does more than reshape metric_registry"
+	@echo "make guard  fail if a model reads the defect manifest, or a report model does more than reshape metric_registry (scripts/guard_reports.py)"
 	@echo "make clean  dbt clean and remove the local DuckDB file"
 
 setup:
@@ -52,12 +52,11 @@ guard:
 	@if grep -rnE 'defects_manifest|truth_path|reconcile_with_manifest' models/ ; then \
 	  echo "GUARD FAILED: a model refers to the defect manifest"; exit 1; \
 	else echo "guard ok: no model reads the defect manifest"; fi
-	@# Report models only reshape metric_registry: no other input, no aggregation.
-	@if grep -nE "ref\(" models/gold/rpt_*.sql | grep -v "ref('metric_registry')" ; then \
-	  echo "GUARD FAILED: a report model reads something other than metric_registry"; exit 1; \
-	elif grep -niE "\b(sum|avg|count|min)[[:space:]]*\(" models/gold/rpt_*.sql ; then \
-	  echo "GUARD FAILED: a report model computes a metric (sum/avg/count/min)"; exit 1; \
-	else echo "guard ok: report models only read metric_registry"; fi
+	@# Report models only reshape metric_registry. Parsed with DuckDB's parser: no Jinja but
+	@# the registry ref (so no source()), no other table, no window function, no function or
+	@# operator except max(case when metric_id = '...' then <column> end). Rules and tests:
+	@# scripts/guard_reports.py, tests_py/test_guard_reports.py.
+	@uv run python scripts/guard_reports.py models/gold/rpt_*.sql
 
 # Independent expected values (scripts/expected_from_clean.py): rebuilds the clean orders
 # from bronze + the defect manifest, checks them against truth.json, then compares the

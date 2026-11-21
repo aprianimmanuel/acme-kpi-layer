@@ -27,4 +27,4 @@ include = ["scripts/*.py", "tests_py/*.py"]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["expected_from_clean"]
+known-first-party = ["expected_from_clean", "guard_reports"]
