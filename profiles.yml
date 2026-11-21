@@ -1,0 +1,7 @@
+acme_kpi_layer:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: data/acme.duckdb
+      threads: 4

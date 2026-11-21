@@ -1,0 +1,24 @@
+name: acme_kpi_layer
+version: "0.0.1"
+config-version: 2
+profile: acme_kpi_layer
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Folder with the generator's parquet files (acme-rewards-data, make gen).
+  # Override with the ACME_BRONZE_PATH environment variable or --vars.
+  bronze_path: "{{ env_var('ACME_BRONZE_PATH', '../acme-rewards-data/out/bronze/parquet') }}"
+
+models:
+  acme_kpi_layer:
+    bronze:
+      +materialized: view
+    silver:
+      +materialized: view
+    gold:
+      +materialized: table

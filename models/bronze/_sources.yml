@@ -1,0 +1,9 @@
+version: 2
+
+sources:
+  - name: bronze
+    description: Raw synthetic tables written by the acme-rewards-data generator.
+    meta:
+      external_location: "{{ var('bronze_path') }}/{name}.parquet"
+    tables:
+      - name: customers
