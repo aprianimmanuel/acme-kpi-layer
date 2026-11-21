@@ -11,8 +11,13 @@ clean-targets: ["target", "dbt_packages"]
 
 vars:
   # Folder with the generator's parquet files (acme-rewards-data, make gen).
-  # Override with the ACME_BRONZE_PATH environment variable or --vars.
+  # Override with the ACME_BRONZE_PATH environment variable. Used from SQL only
+  # (macro bronze_parquet); the bronze sources call env_var() themselves with
+  # the same default, because YAML config does not render this var.
   bronze_path: "{{ env_var('ACME_BRONZE_PATH', '../acme-rewards-data/out/bronze/parquet') }}"
+  # Folder with the generator's truth files (defects_manifest.csv, truth.json).
+  # Override with ACME_TRUTH_PATH. Read only by reconciliation tests, never by models.
+  truth_path: "{{ env_var('ACME_TRUTH_PATH', '../acme-rewards-data/out/truth') }}"
 
 models:
   acme_kpi_layer:

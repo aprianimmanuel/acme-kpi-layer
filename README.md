@@ -18,18 +18,29 @@ uv sync
 make build    # dbt build into data/acme.duckdb
 ```
 
-The parquet folder defaults to `../acme-rewards-data/out/bronze/parquet`. Point somewhere else with `ACME_BRONZE_PATH=/path/to/parquet make build`.
+Two folders are read from the sibling data repo, both overridable by environment variable:
+
+| Env var | Default | Read by |
+|---|---|---|
+| `ACME_BRONZE_PATH` | `../acme-rewards-data/out/bronze/parquet` | the `bronze` sources (all 11 tables, read in place) |
+| `ACME_TRUTH_PATH` | `../acme-rewards-data/out/truth` | reconciliation tests only (`defects_manifest.csv`); never by a model |
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `models/bronze`, `silver`, `gold` | layers (empty for now) |
-| `macros/bronze_parquet.sql` | reads one generator parquet file |
+| `models/bronze/_sources.yml` | the 11 generator tables as dbt sources (`source('bronze', ...)`) |
+| `models/silver`, `gold` | layers |
+| `macros/bronze_parquet.sql` | ad hoc helper: `{{ bronze_parquet('orders') }}` in `dbt show` |
 | `profiles.yml` | DuckDB profile, file at `data/acme.duckdb` (gitignored) |
 
-`make help` lists all targets. `make scan` is a local confidentiality check against a denylist kept outside the repo.
+`make help` lists all targets. `make scan` is a local confidentiality check against a denylist kept outside the repo; it skips `.git/`, `.venv/`, `logs/` and `target/`.
+
+## Publishing rules
+
+- **Never publish `target/` or `logs/`.** They are gitignored dbt output and hold absolute local paths. To show the docs or lineage, publish screenshots or a scrubbed docs build only.
+- **Set the copyright holder before the repo goes public.** `LICENSE` still reads `[FILL: copyright holder, ...]`.
 
 ## Licence
 
-MIT, see `LICENSE`.
+MIT, see `LICENSE` (copyright holder still to be filled in, see above).

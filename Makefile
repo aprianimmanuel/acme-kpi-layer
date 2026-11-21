@@ -30,6 +30,8 @@ docs:
 	$(DBT) docs generate
 
 # First pass of the NDA check. The denylist lives outside the repo.
+# logs/ and target/ are gitignored dbt output that holds local machine paths;
+# they are skipped here and must never be published (see README).
 scan:
 	@test -f "$(DENYLIST)" || { echo "Denylist not found: $(DENYLIST)"; exit 2; }
 	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
@@ -37,7 +39,7 @@ scan:
 	n=$$(wc -l < "$$tmp"); \
 	[ "$$n" -gt 0 ] || { echo "Denylist has no usable terms"; exit 2; }; \
 	echo "scanning with $$n terms (blank lines and # comments ignored)"; \
-	if grep -rilIF -f "$$tmp" --exclude-dir=.git --exclude-dir=.venv . ; then \
+	if grep -rilIF -f "$$tmp" --exclude-dir=logs --exclude-dir=target --exclude-dir=.venv --exclude-dir=.git . ; then \
 	  echo "SCAN FAILED: denylisted term found in the files listed above"; exit 1; \
 	else echo "scan clean"; fi
 

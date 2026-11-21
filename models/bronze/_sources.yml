@@ -1,9 +1,95 @@
 version: 2
 
+# Bronze = the generator's raw parquet files, read in place by DuckDB (no copy).
+#
+# Path: env ACME_BRONZE_PATH, default ../acme-rewards-data/out/bronze/parquet.
+# env_var() is called here directly on purpose: dbt does not render a
+# dbt_project.yml var inside YAML config, so `var('bronze_path')` would reach
+# DuckDB as raw `{{ ... }}` text. Keep this default in sync with `bronze_path`
+# in dbt_project.yml (used from SQL).
+
 sources:
   - name: bronze
-    description: Raw synthetic tables written by the acme-rewards-data generator.
-    meta:
-      external_location: "{{ var('bronze_path') }}/{name}.parquet"
+    description: Raw synthetic tables written by the acme-rewards-data generator (make gen). Timestamps and amounts arrive as text.
+    config:
+      external_location: "read_parquet('{{ env_var('ACME_BRONZE_PATH', '../acme-rewards-data/out/bronze/parquet') }}/{name}.parquet')"
     tables:
       - name: customers
+        description: One row per account, including duplicate accounts (D06) and test accounts (D10). signup_ts is text in mixed formats (D07).
+        columns:
+          - name: customer_id
+            data_tests: [unique, not_null]
+          - name: is_test
+            data_tests: [not_null]
+
+      - name: partners
+        description: One row per partner brand (fictional).
+        columns:
+          - name: partner_id
+            data_tests: [unique, not_null]
+
+      - name: products
+        description: One row per product in a partner catalogue.
+        columns:
+          - name: product_id
+            data_tests: [unique, not_null]
+
+      - name: orders
+        description: One row per exported order row. source_row_id is the export key; order_id repeats for re-sent rows (D01). gross_amount is text (D04, D12).
+        columns:
+          - name: source_row_id
+            data_tests: [unique, not_null]
+          - name: order_id
+            data_tests: [not_null]
+          - name: status
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [completed, refunded, cancelled]
+
+      - name: order_items
+        description: One row per order line. Some lines point at orders that do not exist (D02).
+        columns:
+          - name: order_item_id
+            data_tests: [unique, not_null]
+
+      - name: points_ledger
+        description: One row per points movement (earn, redeem, expire, adjust). 1 point = 0.01 USD.
+        columns:
+          - name: ledger_id
+            data_tests: [unique, not_null]
+          - name: entry_type
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [earn, redeem, expire, adjust]
+
+      - name: rewards
+        description: One row per reward in the catalogue.
+        columns:
+          - name: reward_id
+            data_tests: [unique, not_null]
+
+      - name: redemptions
+        description: One row per reward redemption. Some exceed the points balance (D11).
+        columns:
+          - name: redemption_id
+            data_tests: [unique, not_null]
+
+      - name: campaigns
+        description: One row per marketing campaign (18).
+        columns:
+          - name: campaign_id
+            data_tests: [unique, not_null]
+
+      - name: campaign_sends
+        description: One row per campaign message or holdout row (holdouts have no sent_ts).
+        columns:
+          - name: send_id
+            data_tests: [unique, not_null]
+
+      - name: events
+        description: One row per app or order event. event_id follows arrival order. Mixed timestamp formats (D07), late arrivals (D08), a device gap (D09).
+        columns:
+          - name: event_id
+            data_tests: [unique, not_null]
