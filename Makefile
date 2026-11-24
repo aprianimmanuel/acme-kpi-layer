@@ -52,11 +52,13 @@ guard:
 	@if grep -rnE 'defects_manifest|truth_path|reconcile_with_manifest' models/ ; then \
 	  echo "GUARD FAILED: a model refers to the defect manifest"; exit 1; \
 	else echo "guard ok: no model reads the defect manifest"; fi
-	@# Report models only reshape metric_registry. Parsed with DuckDB's parser: no Jinja but
-	@# the registry ref (so no source()), no other table, no window function, no function or
-	@# operator except max(case when metric_id = '...' then <column> end). Rules and tests:
-	@# scripts/guard_reports.py, tests_py/test_guard_reports.py.
-	@uv run python scripts/guard_reports.py models/gold/rpt_*.sql
+	@# Report models only reshape metric_registry. Parsed with DuckDB's parser: must read
+	@# ref('metric_registry') and no other Jinja or table, no constant in a select list or CTE,
+	@# no sampling or columns(), no window function, no function or operator except
+	@# max(case when metric_id = '...' then <column> end), casts only to date/timestamp/varchar.
+	@# Files: every rpt_* file under models/ at any depth; a rpt_* file outside models/gold
+	@# fails. Rules and tests: scripts/guard_reports.py, tests_py/test_guard_reports.py.
+	@uv run python scripts/guard_reports.py
 
 # Independent expected values (scripts/expected_from_clean.py): rebuilds the clean orders
 # from bronze + the defect manifest, checks them against truth.json, then compares the

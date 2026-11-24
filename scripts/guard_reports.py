@@ -15,19 +15,34 @@ A report model passes when it:
    CASE with exactly one WHEN; the condition an equality with the column metric_id
    (qualified or not) on the left and a string literal on the right; THEN a bare
    column; no ELSE (or ELSE NULL, which is the same thing);
-4. has no window function (OVER) and no CASE outside that pattern.
+4. has no window function (OVER) and no CASE outside that pattern;
+5. reads the registry: {{ ref('metric_registry') }} must be a table in the query (a ref
+   that only sits in a -- comment, or a CTE that merely is named metric_registry, is not);
+6. makes up no value: no constant (number, string, NULL, typed literal) in any select
+   list or CTE, and no VALUES list or FROM-less SELECT. The pivot's metric_id text is the
+   one literal allowed there; constants in WHERE, ON, IN (...) and BETWEEN are filters
+   and stay allowed, and so does the `select 1` of an EXISTS subquery (it returns no row);
+7. does no sampling (USING SAMPLE, TABLESAMPLE) and uses no columns(...) expression;
+8. casts only to date, timestamp or varchar (CAST, TRY_CAST and ::). The existing reports
+   use no cast at all; decimal, integer and float casts round or narrow a published value.
 
-Comparisons, AND/OR/NOT, IN, IS NULL, BETWEEN, CAST, joins, GROUP BY and subqueries
-that follow the same rules are allowed. The SQL is parsed by DuckDB's own parser
+Comparisons, AND/OR/NOT, IN, IS NULL, BETWEEN, joins, GROUP BY and subqueries that
+follow the same rules are allowed. The SQL is parsed by DuckDB's own parser
 (json_serialize_sql), not by regular expressions.
 
-Usage: python scripts/guard_reports.py [file ...]   (default: models/gold/rpt_*.sql)
+Which files: with no argument every file named rpt_* under models/ at any depth (found by
+discover()). It is an error if a file named rpt_* exists anywhere in the repo outside
+models/gold, or inside models/gold but is not a .sql file (a python model, say), so a
+report cannot hide from the guard by living in another folder.
+
+Usage: python scripts/guard_reports.py [file ...]   (default: discover)
 Exit 0 when every file passes, 1 on any violation, 2 when there is no file to check.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -55,6 +70,21 @@ _ALLOWED_CLASSES = {
     "BETWEEN",
     "OPERATOR",
     "TYPE",  # the type in CAST(x AS date) and in typed literals such as date '2026-05-01'
+}
+# CAST targets allowed. Reports use no cast today; these three never change a value.
+_ALLOWED_CAST_TYPES = {"date", "timestamp", "varchar"}
+# Folders that hold build output or environments, never source (skipped by discover()).
+_SKIP_DIRS = {
+    ".git",
+    ".venv",
+    "target",
+    "dbt_packages",
+    "logs",
+    "data",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
 }
 # OPERATOR nodes allowed: boolean tests only. COALESCE and the like make up values.
 _ALLOWED_OPERATORS = {
@@ -158,6 +188,48 @@ def is_pivot(node: dict) -> bool:
     return _is_null_literal(case.get("else_expr", {}))
 
 
+def _cast_type(node: dict) -> str:
+    """Lower-case name of the type a CAST node casts to ('' when unknown)."""
+    if "type_expr" in node:
+        return str(node["type_expr"].get("type_name", "")).lower()
+    return str(node.get("cast_type", {}).get("id", "")).lower()  # older serialisation
+
+
+def _constant_text(node: dict, sql: str) -> str:
+    if "literal" in node:
+        lit = node["literal"]
+        text = lit.get("text", "")
+        return (
+            "NULL"
+            if lit.get("kind") == "NULL_LITERAL"
+            else (f"'{text}'" if lit.get("kind") == "STRING" else text)
+        )
+    return _snippet(sql, node) or "?"
+
+
+def _select_list_constants(item, sql: str) -> list[tuple[dict, str]]:
+    """Constants an item of a select list would output. The pivot is skipped (its metric_id
+    literal is the allowed one); subqueries are skipped because they are visited as their
+    own SELECTs; columns(...) is reported by its own rule."""
+    found: list[tuple[dict, str]] = []
+    stack = [item]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            cls = node.get("class")
+            if cls == "CONSTANT":
+                found.append((node, _constant_text(node, sql)))
+            elif cls in ("SUBQUERY", "TYPE") or (cls == "STAR" and node.get("columns")):
+                continue
+            elif is_pivot(node):
+                continue
+            else:
+                stack.extend(node.values())
+    return found
+
+
 def _cte_names(tree) -> set[str]:
     names: set[str] = set()
     stack = [tree]
@@ -196,8 +268,11 @@ def check_sql(text: str, path: str = "<sql>") -> list[Violation]:
         return found + [Violation(path, 0, "more than one statement")]
 
     ctes = _cte_names(parsed)
+    reads_registry = False
+    exempt: set[int] = set()  # select nodes whose select list returns no row (EXISTS)
 
     def visit(node) -> None:
+        nonlocal reads_registry
         if isinstance(node, list):
             for child in node:
                 visit(child)
@@ -206,9 +281,42 @@ def check_sql(text: str, path: str = "<sql>") -> list[Violation]:
             return
         where = _line(sql, node.get("query_location"))
         kind, cls = node.get("type"), node.get("class")
+        if node.get("sample"):
+            found.append(Violation(path, where, "sampling not allowed (USING SAMPLE, TABLESAMPLE)"))
+        if kind == "SELECT_NODE" and id(node) not in exempt:
+            for const, text in _select_list_constants(node.get("select_list", []), sql):
+                found.append(
+                    Violation(
+                        path,
+                        _line(sql, const.get("query_location")) or where,
+                        f"constant {text} in a select list or CTE: a report only reshapes "
+                        "registry rows",
+                    )
+                )
+        if kind in ("EXPRESSION_LIST", "EMPTY"):
+            what = "VALUES list" if kind == "EXPRESSION_LIST" else "SELECT without FROM"
+            found.append(Violation(path, where, f"{what} not allowed"))
+        if cls == "SUBQUERY" and node.get("subquery_type") == "EXISTS":
+            exempt.add(id(node.get("subquery", {}).get("node")))
+        if cls == "STAR" and node.get("columns"):
+            found.append(Violation(path, where, "columns(...) not allowed"))
+            return
+        if cls == "CAST":
+            target = _cast_type(node)
+            if target not in _ALLOWED_CAST_TYPES:
+                found.append(
+                    Violation(
+                        path,
+                        where,
+                        f"CAST to {target or '?'} not allowed (only date, timestamp, varchar): "
+                        f"{_snippet(sql, node)}",
+                    )
+                )
         if kind == "BASE_TABLE":
             name = node.get("table_name", "")
             qualified = node.get("schema_name") or node.get("catalog_name")
+            if name == REGISTRY_SENTINEL and not qualified:
+                reads_registry = True
             if name == DISALLOWED_JINJA:
                 pass  # already reported as Jinja
             elif qualified or (name != REGISTRY_SENTINEL and name.lower() not in ctes):
@@ -255,20 +363,51 @@ def check_sql(text: str, path: str = "<sql>") -> list[Violation]:
             visit(child)
 
     visit(parsed["statements"])
+    if not reads_registry:
+        found.append(
+            Violation(path, 0, "must read {{ ref('metric_registry') }} (found no such table)")
+        )
     return found
+
+
+def discover(root: Path = REPO) -> tuple[list[Path], list[str]]:
+    """(report files to check, problems). Reports are the .sql files named rpt_* under
+    models/ at any depth, if they sit in models/gold. Anything else named rpt_*, anywhere
+    in the repo (build output and environments aside), is a problem."""
+    gold = root / "models" / "gold"
+    files: list[Path] = []
+    problems: list[str] = []
+    for here, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+        for name in sorted(names):
+            if not name.lower().startswith("rpt_"):
+                continue
+            path = Path(here) / name
+            rel = path.relative_to(root).as_posix()
+            if gold not in path.parents:
+                problems.append(f"{rel}: a file named rpt_* outside models/gold")
+            elif path.suffix.lower() != ".sql":
+                problems.append(f"{rel}: a report model must be a .sql file the guard can parse")
+            else:
+                files.append(path)
+    return files, problems
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    paths = [Path(a) for a in args] or sorted((REPO / "models" / "gold").glob("rpt_*.sql"))
+    problems: list[str] = []
+    if args:
+        paths = [Path(a) for a in args]
+    else:
+        paths, problems = discover(REPO)
     paths = [p for p in paths if p.is_file()]
-    if not paths:
+    if not paths and not problems:
         print("GUARD FAILED: no report model to check")
         return 2
     violations = [v for p in paths for v in check_sql(p.read_text(encoding="utf-8"), str(p))]
-    if violations:
-        print("\n".join(str(v) for v in violations))
-        print(f"GUARD FAILED: {len(violations)} violation(s) in report models")
+    if violations or problems:
+        print("\n".join([str(v) for v in violations] + problems))
+        print(f"GUARD FAILED: {len(violations) + len(problems)} violation(s) in report models")
         return 1
     print(f"guard ok: {len(paths)} report models only reshape ref('metric_registry')")
     return 0

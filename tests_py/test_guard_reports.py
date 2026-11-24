@@ -162,4 +162,140 @@ def test_main_exit_codes(tmp_path, capsys):
     bad.write_text("select * from {{ source('a', 'b') }}", encoding="utf-8")
     assert gr.main([str(good)]) == 0
     assert gr.main([str(good), str(bad)]) == 1
-    assert "GUARD FAILED: 1 violation" in capsys.readouterr().out
+    assert "GUARD FAILED: 2 violation" in capsys.readouterr().out
+
+
+# ---- step 5a hardening: holes found by the step 4 verifier ---------------------------
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        # a report must read the registry through ref('metric_registry')
+        ("select 1 from (select 1) as x", "must read {{ ref('metric_registry') }}"),
+        (
+            "with metric_registry as (select period_start from stg_x) "
+            "select * from metric_registry",
+            "must read {{ ref('metric_registry') }}",
+        ),
+        (
+            f"-- {REF}\nselect period_start from stg_orders",
+            "must read {{ ref('metric_registry') }}",
+        ),
+        # no constant or literal value may be produced in a select list or a CTE
+        (f"select 0.42 as value from {REF}", "constant 0.42 in a select list"),
+        (f"select period_start, 'x' as label from {REF}", "constant 'x' in a select list"),
+        (f"select null as value from {REF}", "constant NULL in a select list"),
+        (f"select date '2026-05-01' as d from {REF}", "constant"),
+        (f"select * replace (0.42 as value) from {REF}", "constant 0.42"),
+        (f"select (select 0.42) as value from {REF}", "constant 0.42"),
+        (
+            f"with metric_registry as (select 0.42 as value) select value from {REF}",
+            "constant 0.42 in a select list",
+        ),
+        (
+            f"with r as (select * from {REF}), fake as (select 1 as period_start, 0.42 as value) "
+            "select * from fake",
+            "constant",
+        ),
+        (
+            f"select period_start, value from {REF} union all select null, 0.5",
+            "constant 0.5 in a select list",
+        ),
+        (f"select * from (values (0.42)) as t(value), {REF}", "VALUES list not allowed"),
+        (f"select * from {REF}, (select 1) as t", "constant 1 in a select list"),
+        # sampling makes the numbers random
+        (f"select * from {REF} using sample 10%", "sampling not allowed"),
+        (f"select * from {REF} using sample 100 rows (reservoir, 42)", "sampling not allowed"),
+        (f"select * from {REF} tablesample bernoulli (50)", "sampling not allowed"),
+        # columns(...) builds expressions out of thin air
+        (f"select columns('val.*') from {REF}", "columns(...) not allowed"),
+        (f"select columns(c -> c like 'v%') from {REF}", "columns(...) not allowed"),
+        # casts: only to date, timestamp and varchar (nothing that rounds or narrows)
+        (f"select cast(value as decimal(10, 0)) from {REF}", "CAST to decimal not allowed"),
+        (f"select cast(value as integer) from {REF}", "CAST to integer not allowed"),
+        (f"select try_cast(value as bigint) from {REF}", "CAST to bigint not allowed"),
+        (f"select value::int from {REF}", "CAST to integer not allowed"),
+        (f"select cast(value as double) from {REF}", "CAST to double not allowed"),
+        (f"select cast(value as float) from {REF}", "CAST to float not allowed"),
+    ],
+)
+def test_step5a_holes_are_closed(sql, expected):
+    found = reasons(sql)
+    assert any(expected in r for r in found), found
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"select cast(period_start as date) as d, cast(value as varchar) as v from {REF}",
+        f"select cast(period_end as timestamp) as t from {REF} "
+        "where period_start >= date '2026-05-01'",
+        f"select * from {REF} where exists (select 1 from {REF} as z where z.value > 0)",
+        f"select * exclude (value) from {REF}",
+    ],
+)
+def test_legitimate_reshapes_still_pass(sql):
+    assert reasons(sql) == []
+
+
+def _touch(root: Path, rel: str, text: str = "select 1") -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_discover_finds_rpt_sql_at_any_depth_in_models(tmp_path):
+    _touch(tmp_path, "models/gold/rpt_a.sql")
+    _touch(tmp_path, "models/gold/sub/deeper/rpt_b.sql")
+    _touch(tmp_path, "models/gold/RPT_c.SQL")
+    _touch(tmp_path, "models/gold/dim_customer.sql")
+    found, problems = gr.discover(tmp_path)
+    assert sorted(p.name for p in found) == ["RPT_c.SQL", "rpt_a.sql", "rpt_b.sql"]
+    assert problems == []
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "models/silver/rpt_sneaky.sql",
+        "models/silver/staging/rpt_sneaky.sql",
+        "models/rpt_top.sql",
+        "tests/rpt_check.sql",
+        "macros/rpt_macro.sql",
+        "scripts/rpt_helper.py",
+        "models/gold/rpt_python_model.py",
+        "models/gold/rpt_notes.md",
+    ],
+)
+def test_discover_rejects_rpt_files_outside_gold_or_not_sql(tmp_path, rel):
+    _touch(tmp_path, "models/gold/rpt_ok.sql")
+    _touch(tmp_path, rel)
+    _, problems = gr.discover(tmp_path)
+    assert len(problems) == 1 and rel in problems[0], problems
+
+
+def test_discover_ignores_build_output_and_environments(tmp_path):
+    _touch(tmp_path, "models/gold/rpt_ok.sql")
+    _touch(tmp_path, "target/compiled/p/models/gold/rpt_ok.sql")
+    _touch(tmp_path, ".venv/lib/rpt_x.py")
+    _touch(tmp_path, "dbt_packages/p/models/rpt_y.sql")
+    found, problems = gr.discover(tmp_path)
+    assert [p.name for p in found] == ["rpt_ok.sql"] and problems == []
+
+
+def test_main_without_arguments_checks_every_rpt_file_in_the_repo(tmp_path, capsys, monkeypatch):
+    _touch(tmp_path, "models/gold/rpt_ok.sql", f"select * from {REF}")
+    _touch(tmp_path, "models/gold/nested/rpt_bad.sql", "select 0.42 as value")
+    monkeypatch.setattr(gr, "REPO", tmp_path)
+    assert gr.main([]) == 1
+    assert "rpt_bad.sql" in capsys.readouterr().out
+
+
+def test_main_without_arguments_fails_on_a_stray_rpt_file(tmp_path, capsys, monkeypatch):
+    _touch(tmp_path, "models/gold/rpt_ok.sql", f"select * from {REF}")
+    _touch(tmp_path, "models/silver/rpt_stray.sql", f"select * from {REF}")
+    monkeypatch.setattr(gr, "REPO", tmp_path)
+    assert gr.main([]) == 1
+    assert "outside models/gold" in capsys.readouterr().out
