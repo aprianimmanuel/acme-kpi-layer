@@ -67,6 +67,40 @@ unit_tests:
         - {customer_id: 9,  signup_cohort_month: "2026-07-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null}
         - {customer_id: 10, signup_cohort_month: "2026-05-01", is_new_member: true,  is_observed_30d: true,  is_retained_30d: false, is_observed_60d: true,  is_retained_60d: false, is_observed_90d: true,  is_retained_90d: false}
 
+  # ------------------------------------------------------------ d60 and d90 observation edges
+  - name: dim_customer_observation_edge_d60_and_d90_is_inclusive_to_the_second
+    description: >
+      A member is observed for N days when signup_ts + N days <= window end, where the
+      window end is as_of_date + 1 day 00:00:00 (here 2026-08-09 00:00:00). Exactly on
+      the edge is observed, one second later is not, for d60 and for d90 as well as d30
+      (the test above covers d30). 11: signs up exactly 60 days before the window end,
+      so d60 is observed and d90 is not. 12: one second later, so d60 is not observed
+      (null, not false) and d30 still is. 13: exactly 90 days before the window end, so
+      d30, d60 and d90 are all observed. 14: one second later, so d90 is not observed
+      and d60 still is. Nobody has a sale, so every observed flag is retained = false
+      and every unobserved one is null.
+    model: dim_customer
+    overrides:
+      vars:
+        history_start_date: "2026-05-01"
+        as_of_date: "2026-08-08"
+    given:
+      - input: ref('kpi_base_customers')
+        rows:
+          - {customer_id: 11, signup_ts: "2026-06-10 00:00:00", signup_cohort_month: "2026-06-01", signup_channel: organic}
+          - {customer_id: 12, signup_ts: "2026-06-10 00:00:01", signup_cohort_month: "2026-06-01", signup_channel: organic}
+          - {customer_id: 13, signup_ts: "2026-05-11 00:00:00", signup_cohort_month: "2026-05-01", signup_channel: email}
+          - {customer_id: 14, signup_ts: "2026-05-11 00:00:01", signup_cohort_month: "2026-05-01", signup_channel: email}
+      - input: ref('kpi_base_orders')
+        rows:
+          - {order_id: E1, customer_id: 99, order_ts: "2026-06-20 10:00:00", order_date: "2026-06-20", status: completed, gross_amount: 10.00}
+    expect:
+      rows:
+        - {customer_id: 11, is_new_member: true, is_observed_30d: true, is_retained_30d: false, is_observed_60d: true,  is_retained_60d: false, is_observed_90d: false, is_retained_90d: null}
+        - {customer_id: 12, is_new_member: true, is_observed_30d: true, is_retained_30d: false, is_observed_60d: false, is_retained_60d: null,  is_observed_90d: false, is_retained_90d: null}
+        - {customer_id: 13, is_new_member: true, is_observed_30d: true, is_retained_30d: false, is_observed_60d: true,  is_retained_60d: false, is_observed_90d: true,  is_retained_90d: false}
+        - {customer_id: 14, is_new_member: true, is_observed_30d: true, is_retained_30d: false, is_observed_60d: true,  is_retained_60d: false, is_observed_90d: false, is_retained_90d: null}
+
   # ------------------------------------------------------------ buyers, repeat buyers
   - name: dim_customer_counts_sales_of_the_canonical_customer_in_the_window
     description: >
