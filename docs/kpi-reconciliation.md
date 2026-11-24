@@ -19,7 +19,7 @@ The tolerance is set once, as `truth_tolerance` in `dbt_project.yml`. Both route
 | `completed_orders` | yes, `headline.completed_orders` | same as net_revenue |
 | `average_order_value` | yes, `headline.aov` (2 dp) | same as net_revenue |
 | `active_customers_30d` | no. truth.json has `active_buyers`, a **60-day** recency count with guest orders still attached to their customers | expected-from-clean, for every day of the series. The script's 60-day figure reproduces `active_buyers` exactly, which validates its window logic |
-| `retention_30d`, `retention_60d`, `retention_90d` | yes, `retention_by_cohort` (members and rate at 4 dp, 18 cells) | expected-from-clean, cell by cell and customer by customer; `tests/reconciliation/reconcile_customer_kpis_with_truth.sql` also checks the members exactly and that no gold rate is above truth |
+| `retention_30d`, `retention_60d`, `retention_90d` | yes, `retention_by_cohort` (members and rate at 4 dp, 18 cells) | expected-from-clean, cell by cell and customer by customer; `tests/reconciliation/reconcile_customer_kpis_with_truth.sql` also checks the members exactly and bounds the retained gap to truth on both sides (see below) |
 | `repeat_purchase_rate` | yes, `headline.repeat_purchase_rate` (4 dp), overall only | expected-from-clean, overall and by `signup_channel` |
 | `rfm_segments` | yes, `rfm_segments` (six segment sizes) | expected-from-clean, segment sizes and every buyer's R, F, M scores and segment |
 
@@ -62,6 +62,22 @@ From bronze, using the manifest as the answer key, not detection rules:
 5. D06: refuse to run if any order sits on a duplicate account. None does today. The dbt side is covered by the unit test `metric_registry_active_customers_counts_a_merged_duplicate_account_once`.
 
 Then the KPI rules (completed only, D04 out, guests stay guests, 30-day window `d-29 .. d` by UTC order date) are applied to these orders.
+
+## What the dbt test checks, and why exact equality is `make reconcile`'s job
+
+`make build` runs `tests/reconciliation/reconcile_customer_kpis_with_truth.sql` against `truth.json`. It cannot demand equality: gold is legitimately lower than truth by the D03 and D04 bridge, and the dbt test has no way to restore those orders without rebuilding the clean orders, which is exactly what `scripts/expected_from_clean.py` does. So the test checks bounds, **on both sides**:
+
+| Check | Rule |
+|---|---|
+| retention members, every cohort and day offset | equal to truth, exactly (members do not depend on orders) |
+| retained members, every cell | `truth retained - gold retained` is between 0 and the number of D03 + D04 manifest orders owned by customers of that cohort. Truth retained is `rate * members`, exact because the 4 dp rate of a cell under 10,000 members rounds back to the integer |
+| buyers | `truth buyers - gold buyers` between 0 and the number of distinct customers owning a D03 or D04 manifest order |
+| repeat buyers | gold at most the top, and at most that many customers below the bottom, of the integer range truth's 4 dp `repeat_purchase_rate` allows for its buyers |
+| segments | only that gold's segment names are truth's six; sizes are exact in `make reconcile` (RFM is rank-based: one lost buyer shifts others across segment edges) |
+
+The bridge is derived inside the test from the manifest (`read_csv`), the order's exported customer (D04) or its `order_placed` event (D03), and `dim_customer` for the cohort. Tests may read the answer key; models never do (`make guard`).
+
+These bounds are deliberately loose: they catch a gold that drops buyers or retained members (a bug that the upper-bound-only version let through: dropping the sales of 5% of customers, with every member kept, passed it), not a gold that is off by a handful. Proof, on a copy of the repo with a temporary edit, synthetic data: with the sales of every 20th customer removed from `dim_customer`, buyers fall from 24,097 to 22,889 and the test returns 14 rows (buyers, repeat buyers and 12 retention cells outside the bridge), where the old version passed. **Exactly equal to the reference, at tolerance 0.0, is what `make reconcile` checks**: it restores D03 and D04 one rule at a time and compares 71,325 values. Keep both: the dbt test runs inside `make build` with no Python, and the script is the precise one.
 
 # Gold batch 2: retention, repeat purchase, RFM
 
