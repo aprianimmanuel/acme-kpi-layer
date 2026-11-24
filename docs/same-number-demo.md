@@ -7,7 +7,7 @@ Two consumer models show the batch 1 KPIs to two audiences:
 | `rpt_executive_weekly` | leadership | one row per ISO week (Mon-Sun) |
 | `rpt_marketing_daily` | marketing | one row per day |
 
-Neither model holds metric logic. Both read `metric_registry` and only reshape its rows. `make guard` fails if a `rpt_*` model reads any other model or computes anything (since gold batch 2: any function except the pivot `max(case when metric_id = '...' then <column> end)`, any window function, any `source()`; see `scripts/guard_reports.py`). Where the two grains overlap, `tests/gold/assert_reports_agree_on_shared_metrics.sql` checks that they agree:
+Neither model holds metric logic. Both read `metric_registry` and only reshape its rows. `make guard` fails if a `rpt_*` model reads any other model or computes anything (any function except the pivot `max(case when metric_id = '...' then <column> end)`, any window function, any `source()`, any constant in a select list, sampling or `columns(...)`; it must read `ref('metric_registry')`; see `scripts/guard_reports.py`). Where the two grains overlap, `tests/gold/assert_reports_agree_on_shared_metrics.sql` checks that they agree:
 
 - `active_customers_30d`: the weekly value (as of Sunday) equals the daily value on that Sunday;
 - `net_revenue`, `completed_orders`: the weekly value equals the sum of the week's seven daily values;

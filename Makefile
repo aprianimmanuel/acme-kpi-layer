@@ -1,6 +1,7 @@
-.PHONY: setup debug build test docs qa scan guard reconcile lint pytest clean help
+.PHONY: setup debug build test docs docs-serve qa scan guard reconcile lint pytest clean help
 
 DBT ?= DBT_PROFILES_DIR=. uv run dbt
+DOCS_PORT ?= 8080
 DENYLIST ?= $(HOME)/Documents/Project/side-hustle/.denylist-private.txt
 
 help:
@@ -8,7 +9,8 @@ help:
 	@echo "make debug  dbt debug"
 	@echo "make build  dbt build"
 	@echo "make test   dbt test"
-	@echo "make docs   dbt docs generate"
+	@echo "make docs   dbt docs generate (builds first if data/acme.duckdb is missing, so the catalog is filled)"
+	@echo "make docs-serve  serve target/ docs on 127.0.0.1:$(DOCS_PORT) (DOCS_PORT=... to change); local only, never publish target/"
 	@echo "make qa     guard + lint + pytest + parse + build + test + reconcile"
 	@echo "make reconcile  gold vs an independent rebuild from bronze + manifest (after build)"
 	@echo "make lint   ruff check + format check (scripts/, tests_py/)"
@@ -30,8 +32,15 @@ build:
 test:
 	$(DBT) test
 
+# docs needs the built tables for the catalog (column types, row counts); from a fresh
+# clone it builds first. target/ holds absolute local paths: serve it locally, never publish it.
 docs:
+	@test -f data/acme.duckdb || $(MAKE) build
 	$(DBT) docs generate
+
+# Bound to the loopback address on purpose: not reachable from other machines.
+docs-serve: docs
+	$(DBT) docs serve --host 127.0.0.1 --port $(DOCS_PORT) --no-browser
 
 # First pass of the NDA check. The denylist lives outside the repo.
 # logs/ and target/ are gitignored dbt output that holds local machine paths;
