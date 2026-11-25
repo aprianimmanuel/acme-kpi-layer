@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # No data needed: the checks that run on a bare checkout.
+  static:
+    name: static (guard, lint, pytest, dbt parse)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies (lockfile must be current)
+        run: uv sync --locked
+
+      - name: Guard
+        run: make guard
+
+      - name: Lint
+        run: make lint
+
+      - name: Pytest
+        run: make pytest
+
+      # parse reads no data: the bronze paths only have to be set, not to exist.
+      - name: dbt parse
+        run: DBT_PROFILES_DIR=. uv run dbt parse
+
+  # Needs the private data repo (synthetic dataset generator): see docs/CI.md.
+  # Skipped where GitHub does not hand out secrets (fork pull requests, Dependabot).
+  data-build:
+    name: data-build (make qa)
+    needs: static
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      # Read-only deploy key of acme-rewards-data, no third-party action. The key exists
+      # as a 0600 file only for this step and is removed when the step ends. The host key
+      # is GitHub's published ed25519 key (https://api.github.com/meta, "ssh_keys"), so
+      # there is no trust-on-first-use scan.
+      - name: Check out the private data repo
+        env:
+          DATA_DEPLOY_KEY: ${{ secrets.ACME_DATA_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$DATA_DEPLOY_KEY" || { echo "secret ACME_DATA_DEPLOY_KEY is not set (see docs/CI.md)"; exit 1; }
+          umask 077
+          key="$RUNNER_TEMP/data_deploy_key"
+          known="$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$key" "$known"' EXIT
+          printf '%s\n' "$DATA_DEPLOY_KEY" > "$key"
+          chmod 600 "$key"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$known"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known"
+          git clone --depth 1 git@github.com:aprianimmanuel/acme-rewards-data.git "$RUNNER_TEMP/acme-rewards-data"
+
+      - name: Generate the synthetic dataset
+        working-directory: ${{ runner.temp }}/acme-rewards-data
+        run: |
+          uv sync --locked
+          make gen
+
+      - name: Install dependencies (lockfile must be current)
+        run: uv sync --locked
+
+      # make qa = guard + lint + pytest + dbt parse + build + test + reconcile.
+      # make scan is not here: its denylist is local-only.
+      - name: QA
+        env:
+          ACME_BRONZE_PATH: ${{ runner.temp }}/acme-rewards-data/out/bronze/parquet
+          ACME_TRUTH_PATH: ${{ runner.temp }}/acme-rewards-data/out/truth
+        run: make qa
+      # No artifacts: nothing from target/ or logs/ (absolute paths) or data/ leaves the runner.
