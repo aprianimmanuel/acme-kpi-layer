@@ -4,7 +4,7 @@ A dbt-core + DuckDB KPI layer for a loyalty programme: **one definition per metr
 
 > **All data is synthetic.** It comes from the sibling generator repo `acme-rewards-data`. No real company, customer, partner or programme is described, and every number below is a result on that synthetic dataset (generator seed 20261113, history 2026-04-27 to 2026-11-01).
 
-CI: **pending** (the workflow is drafted on a local branch and not enabled yet). Status: gold batches 1 and 2 are live; churn flag, customer lifetime value and programme ROI are deferred.
+[![CI](https://github.com/aprianimmanuel/acme-kpi-layer/actions/workflows/ci.yml/badge.svg)](https://github.com/aprianimmanuel/acme-kpi-layer/actions/workflows/ci.yml) GitHub Actions runs the static checks (guard, lint, pytest, dbt parse) and a data build (`make qa` on a freshly generated synthetic dataset). Status: gold batches 1 and 2 are live; churn flag, customer lifetime value and programme ROI are deferred.
 
 ## The problem: two dashboards, two numbers
 
