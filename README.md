@@ -106,7 +106,6 @@ Two folders are read from the sibling data repo, both overridable by environment
 ## Publishing rules
 
 - **Never publish `target/` or `logs/`.** They are gitignored dbt output and hold absolute local paths. To show the docs or lineage, publish screenshots taken from the local synthetic build, checked for local paths (see `docs/lineage.md`).
-- **Set the copyright holder before the repo goes public.** `LICENSE` still reads `[FILL: copyright holder, ...]`. The repo is private today.
 
 ## Licence
 
